@@ -1,0 +1,248 @@
+import { useState } from 'react';
+import {
+  Bookmark,
+  Check,
+  ChevronRight,
+  Clock,
+  Trash2,
+  Volume2,
+} from 'lucide-react';
+import type { AppSettings, SavedPhrase, SessionRecord } from '../types';
+import { speakText } from '../services/tts';
+
+interface PhrasebookViewProps {
+  phrases: SavedPhrase[];
+  sessions: SessionRecord[];
+  settings: AppSettings;
+  onToggleMastered: (id: string) => void;
+  onDeletePhrase: (id: string) => void;
+  onOpenSession: (session: SessionRecord) => void;
+  onDeleteSession: (id: string) => void;
+}
+
+function formatDate(ts: number): string {
+  try {
+    return new Intl.DateTimeFormat('de-DE', {
+      day: '2-digit',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(new Date(ts));
+  } catch {
+    return '';
+  }
+}
+
+export function PhrasebookView({
+  phrases,
+  sessions,
+  settings,
+  onToggleMastered,
+  onDeletePhrase,
+  onOpenSession,
+  onDeleteSession,
+}: PhrasebookViewProps) {
+  const [section, setSection] = useState<'phrases' | 'history'>('phrases');
+
+  const speak = (text: string) => {
+    speakText(text, {
+      accent: settings.preferredAccent,
+      voiceUri: settings.selectedVoiceUri,
+      rate: settings.speechRate,
+    });
+  };
+
+  return (
+    <div className="mx-auto flex w-full max-w-2xl flex-col gap-5 px-4 pt-6 pb-28">
+      <header className="flex flex-col gap-1">
+        <h1 className="text-2xl font-bold tracking-tight text-ink">
+          Merkliste &amp; Verlauf
+        </h1>
+        <p className="text-sm text-ink-muted">
+          Alles bleibt privat und offline auf diesem Gerät gespeichert.
+        </p>
+      </header>
+
+      <div
+        role="tablist"
+        aria-label="Ansicht wählen"
+        className="grid grid-cols-2 gap-1 rounded-2xl border border-line bg-subtle p-1"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={section === 'phrases'}
+          onClick={() => setSection('phrases')}
+          className={`flex h-11 items-center justify-center gap-2 rounded-xl text-sm font-semibold transition ${
+            section === 'phrases'
+              ? 'bg-card text-ink shadow-xs'
+              : 'text-ink-muted hover:text-ink'
+          }`}
+        >
+          <Bookmark className="h-4 w-4" aria-hidden="true" />
+          <span>Merkliste ({phrases.length})</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={section === 'history'}
+          onClick={() => setSection('history')}
+          className={`flex h-11 items-center justify-center gap-2 rounded-xl text-sm font-semibold transition ${
+            section === 'history'
+              ? 'bg-card text-ink shadow-xs'
+              : 'text-ink-muted hover:text-ink'
+          }`}
+        >
+          <Clock className="h-4 w-4" aria-hidden="true" />
+          <span>Verlauf ({sessions.length})</span>
+        </button>
+      </div>
+
+      {section === 'phrases' && (
+        <>
+          {phrases.length === 0 ? (
+            <div className="flex flex-col items-center gap-2 rounded-2xl border border-dashed border-line bg-card/60 px-6 py-12 text-center">
+              <Bookmark
+                className="h-9 w-9 text-ink-muted/60"
+                aria-hidden="true"
+              />
+              <h2 className="text-base font-semibold text-ink">
+                Noch keine Phrasen gemerkt
+              </h2>
+              <p className="max-w-xs text-sm leading-relaxed text-ink-muted">
+                Tippe nach einem Gespräch beim Feedback einfach auf „Merken“, um nützliche Sätze hier zu sammeln.
+              </p>
+            </div>
+          ) : (
+            <ul className="flex flex-col gap-3">
+              {phrases.map((item) => (
+                <li
+                  key={item.id}
+                  className={`flex flex-col gap-2.5 rounded-2xl border bg-card p-4 shadow-xs transition ${
+                    item.mastered
+                      ? 'border-success/40 opacity-80'
+                      : 'border-line'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <span className="rounded-full bg-subtle px-2.5 py-0.5 text-xs font-medium text-ink-muted">
+                      {item.scenarioTitle}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onDeletePhrase(item.id)}
+                      aria-label={`„${item.phrase}“ entfernen`}
+                      className="rounded-lg p-1.5 text-ink-muted transition hover:bg-danger-soft hover:text-danger"
+                    >
+                      <Trash2 className="h-4 w-4" aria-hidden="true" />
+                    </button>
+                  </div>
+
+                  {item.insteadOf && (
+                    <p className="text-xs text-ink-muted">
+                      Statt: <span className="line-through">„{item.insteadOf}“</span>
+                    </p>
+                  )}
+
+                  <p className="text-lg font-semibold leading-snug text-ink">
+                    „{item.phrase}“
+                  </p>
+
+                  <p className="text-sm leading-relaxed text-ink-muted">
+                    {item.explanationDe}
+                  </p>
+
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => speak(item.phrase)}
+                      className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-subtle px-3.5 text-sm font-medium text-ink transition hover:bg-line/70 active:scale-95"
+                    >
+                      <Volume2
+                        className="h-4 w-4 text-brand"
+                        aria-hidden="true"
+                      />
+                      <span>Anhören</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onToggleMastered(item.id)}
+                      aria-pressed={item.mastered}
+                      className={`inline-flex h-10 items-center gap-1.5 rounded-xl px-3.5 text-sm font-semibold transition active:scale-95 ${
+                        item.mastered
+                          ? 'bg-success-soft text-success'
+                          : 'bg-brand-soft text-brand'
+                      }`}
+                    >
+                      <Check className="h-4 w-4" aria-hidden="true" />
+                      <span>{item.mastered ? 'Sitzt!' : 'Als gelernt markieren'}</span>
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
+
+      {section === 'history' && (
+        <>
+          {sessions.length === 0 ? (
+            <div className="flex flex-col items-center gap-2 rounded-2xl border border-dashed border-line bg-card/60 px-6 py-12 text-center">
+              <Clock className="h-9 w-9 text-ink-muted/60" aria-hidden="true" />
+              <h2 className="text-base font-semibold text-ink">
+                Noch keine gespeicherten Gespräche
+              </h2>
+              <p className="max-w-xs text-sm leading-relaxed text-ink-muted">
+                Sobald du dein erstes Gespräch führst und Feedback anforderst, erscheint es hier.
+              </p>
+            </div>
+          ) : (
+            <ul className="flex flex-col gap-3">
+              {sessions.map((session) => {
+                const userTurns = session.messages.filter(
+                  (m) => m.role === 'user',
+                ).length;
+                return (
+                  <li
+                    key={session.id}
+                    className="flex items-center gap-2 rounded-2xl border border-line bg-card p-2 shadow-xs"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => onOpenSession(session)}
+                      className="flex min-w-0 flex-1 items-center gap-3 rounded-xl p-2 text-left transition hover:bg-subtle/60"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-base font-semibold text-ink">
+                          {session.scenarioTitle}
+                        </p>
+                        <p className="text-xs text-ink-muted">
+                          {formatDate(session.createdAt)} · {userTurns}{' '}
+                          {userTurns === 1 ? 'Antwort' : 'Antworten'}
+                          {session.feedback ? ' · Feedback vorhanden' : ''}
+                        </p>
+                      </div>
+                      <ChevronRight
+                        className="h-5 w-5 shrink-0 text-ink-muted"
+                        aria-hidden="true"
+                      />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onDeleteSession(session.id)}
+                      aria-label="Gespräch löschen"
+                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-ink-muted transition hover:bg-danger-soft hover:text-danger"
+                    >
+                      <Trash2 className="h-4 w-4" aria-hidden="true" />
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,134 @@
+import type { AppSettings, SavedPhrase, SessionRecord } from '../types';
+
+const SETTINGS_KEY = 'english_coach_v1_settings';
+const PHRASES_KEY = 'english_coach_v1_phrases';
+const SESSIONS_KEY = 'english_coach_v1_sessions';
+
+export const DEFAULT_SETTINGS: AppSettings = {
+  groqApiKey: '',
+  geminiApiKey: '',
+  geminiModel: 'gemini-2.5-flash',
+  preferredAccent: 'en-GB',
+  selectedVoiceUri: '',
+  speechRate: 0.95,
+  autoSpeak: true,
+  showTranscriptByDefault: false,
+};
+
+function readJson<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeJson<T>(key: string, value: T): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // ignore quota / blocked storage
+  }
+}
+
+export function loadSettings(): AppSettings {
+  const stored = readJson<Partial<AppSettings>>(SETTINGS_KEY, {});
+  return {
+    ...DEFAULT_SETTINGS,
+    ...stored,
+    speechRate:
+      typeof stored.speechRate === 'number' && stored.speechRate >= 0.6 && stored.speechRate <= 1.5
+        ? stored.speechRate
+        : DEFAULT_SETTINGS.speechRate,
+  };
+}
+
+export function saveSettings(settings: AppSettings): void {
+  writeJson(SETTINGS_KEY, settings);
+}
+
+export function loadPhrases(): SavedPhrase[] {
+  const list = readJson<SavedPhrase[]>(PHRASES_KEY, []);
+  return Array.isArray(list) ? list : [];
+}
+
+function persistPhrases(list: SavedPhrase[]): void {
+  writeJson(PHRASES_KEY, list);
+}
+
+export function normalizePhrase(text: string): string {
+  return text.trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+export function isPhraseSaved(phrases: SavedPhrase[], phraseText: string): boolean {
+  const target = normalizePhrase(phraseText);
+  return phrases.some((p) => normalizePhrase(p.phrase) === target);
+}
+
+export function addPhrase(
+  entry: Omit<SavedPhrase, 'id' | 'createdAt' | 'mastered'>,
+): SavedPhrase[] {
+  const current = loadPhrases();
+  if (isPhraseSaved(current, entry.phrase)) {
+    return current;
+  }
+  const next: SavedPhrase[] = [
+    {
+      ...entry,
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      createdAt: Date.now(),
+      mastered: false,
+    },
+    ...current,
+  ];
+  persistPhrases(next);
+  return next;
+}
+
+export function removePhrase(id: string): SavedPhrase[] {
+  const next = loadPhrases().filter((p) => p.id !== id);
+  persistPhrases(next);
+  return next;
+}
+
+export function togglePhraseMastered(id: string): SavedPhrase[] {
+  const next = loadPhrases().map((p) =>
+    p.id === id ? { ...p, mastered: !p.mastered } : p,
+  );
+  persistPhrases(next);
+  return next;
+}
+
+export function loadSessions(): SessionRecord[] {
+  const list = readJson<SessionRecord[]>(SESSIONS_KEY, []);
+  return Array.isArray(list) ? list : [];
+}
+
+function persistSessions(list: SessionRecord[]): void {
+  writeJson(SESSIONS_KEY, list.slice(0, 50));
+}
+
+export function upsertSession(session: SessionRecord): SessionRecord[] {
+  const current = loadSessions();
+  const idx = current.findIndex((s) => s.id === session.id);
+  const next =
+    idx >= 0
+      ? current.map((s) => (s.id === session.id ? session : s))
+      : [session, ...current];
+  next.sort((a, b) => b.createdAt - a.createdAt);
+  persistSessions(next);
+  return next;
+}
+
+export function removeSession(id: string): SessionRecord[] {
+  const next = loadSessions().filter((s) => s.id !== id);
+  persistSessions(next);
+  return next;
+}
+
+export function clearAllSessions(): SessionRecord[] {
+  persistSessions([]);
+  return [];
+}

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="English Coach">
+  <rect width="512" height="512" rx="112" fill="#0f766e"/>
+  <path d="M132 152h248c28.7 0 52 23.3 52 52v116c0 28.7-23.3 52-52 52H238l-74 56c-9.5 7.2-23 .4-23-11.5V372h-9c-28.7 0-52-23.3-52-52V204c0-28.7 23.3-52 52-52z" fill="#ffffff"/>
+  <rect x="192" y="232" width="26" height="60" rx="13" fill="#0f766e"/>
+  <rect x="243" y="206" width="26" height="112" rx="13" fill="#0f766e"/>
+  <rect x="294" y="222" width="26" height="80" rx="13" fill="#0f766e"/>
+  <rect x="345" y="242" width="26" height="40" rx="13" fill="#0f766e"/>
+  <rect x="141" y="246" width="26" height="32" rx="13" fill="#0f766e"/>
+</svg>
