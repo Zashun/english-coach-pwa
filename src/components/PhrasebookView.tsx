@@ -1,14 +1,20 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Bookmark,
   Check,
   ChevronRight,
   Clock,
+  Info,
   Trash2,
   Volume2,
+  X,
 } from 'lucide-react';
 import type { AppSettings, SavedPhrase, SessionRecord } from '../types';
-import { speakText } from '../services/tts';
+import {
+  buildSpeakOptions,
+  primeAudioPlayback,
+  speakText,
+} from '../services/tts';
 
 interface PhrasebookViewProps {
   phrases: SavedPhrase[];
@@ -43,13 +49,31 @@ export function PhrasebookView({
   onDeleteSession,
 }: PhrasebookViewProps) {
   const [section, setSection] = useState<'phrases' | 'history'>('phrases');
+  const [notice, setNotice] = useState<string | null>(null);
+  const noticeTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (noticeTimerRef.current !== null) {
+        window.clearTimeout(noticeTimerRef.current);
+      }
+    };
+  }, []);
+
+  const showNotice = useCallback((msg: string) => {
+    setNotice(msg);
+    if (noticeTimerRef.current !== null) {
+      window.clearTimeout(noticeTimerRef.current);
+    }
+    noticeTimerRef.current = window.setTimeout(() => {
+      setNotice(null);
+      noticeTimerRef.current = null;
+    }, 6000);
+  }, []);
 
   const speak = (text: string) => {
-    speakText(text, {
-      accent: settings.preferredAccent,
-      voiceUri: settings.selectedVoiceUri,
-      rate: settings.speechRate,
-    });
+    primeAudioPlayback();
+    speakText(text, buildSpeakOptions(settings, { onNotice: showNotice }));
   };
 
   return (
@@ -62,6 +86,24 @@ export function PhrasebookView({
           Alles bleibt privat und offline auf diesem Gerät gespeichert.
         </p>
       </header>
+
+      {notice && (
+        <div
+          role="status"
+          className="flex items-center gap-2.5 rounded-2xl border border-brand/30 bg-brand-soft px-3.5 py-2.5 text-xs font-medium text-ink"
+        >
+          <Info className="h-4 w-4 shrink-0 text-brand" aria-hidden="true" />
+          <p className="flex-1 leading-snug">{notice}</p>
+          <button
+            type="button"
+            onClick={() => setNotice(null)}
+            aria-label="Hinweis schließen"
+            className="rounded-lg p-1 text-ink-muted hover:bg-card/60"
+          >
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        </div>
+      )}
 
       <div
         role="tablist"

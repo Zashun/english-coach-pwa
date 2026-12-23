@@ -1,21 +1,38 @@
 import { useState } from 'react';
 import {
+  AlertCircle,
   CheckCircle2,
   ExternalLink,
   Eye,
   EyeOff,
+  Info,
   Loader2,
   Monitor,
   Moon,
   ShieldCheck,
+  Sparkles,
   Sun,
   Trash2,
   Volume2,
-  AlertCircle,
+  Zap,
 } from 'lucide-react';
-import type { AccentOption, AppSettings, ThemePreference } from '../types';
+import type {
+  AccentOption,
+  AppSettings,
+  GeminiVoiceId,
+  GroqVoiceId,
+  ThemePreference,
+  TtsProvider,
+} from '../types';
 import { GEMINI_MODELS, testGeminiConnection } from '../services/gemini';
-import { speakText } from '../services/tts';
+import { isProxyConfigured } from '../services/proxy';
+import {
+  buildSpeakOptions,
+  GEMINI_VOICES,
+  GROQ_VOICES,
+  primeAudioPlayback,
+  speakText,
+} from '../services/tts';
 import { useVoices } from '../hooks/useVoices';
 
 interface SettingsViewProps {
@@ -44,8 +61,12 @@ export function SettingsView({
     ok: boolean;
     message: string;
   } | null>(null);
+  const [testingVoice, setTestingVoice] = useState(false);
+  const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
+  const [voiceError, setVoiceError] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
 
+  const proxyActive = isProxyConfigured();
   const { voices, isSupported: ttsSupported } = useVoices(settings.preferredAccent);
 
   const handleTestGemini = async () => {
@@ -69,16 +90,53 @@ export function SettingsView({
   };
 
   const handleTestVoice = () => {
+    primeAudioPlayback();
+    setVoiceNotice(null);
+    setVoiceError(null);
+    setTestingVoice(true);
+
     const sample =
-      settings.preferredAccent === 'en-GB'
+      settings.ttsProvider === 'browser' && settings.preferredAccent === 'en-GB'
         ? "Hello there! It's lovely to practise everyday English together."
-        : "Hey there! It's great to practice everyday English together.";
-    speakText(sample, {
-      accent: settings.preferredAccent,
-      voiceUri: settings.selectedVoiceUri,
-      rate: settings.speechRate,
-    });
+        : "Hey there! It's really lovely to practice everyday English together. How is your day going?";
+
+    speakText(
+      sample,
+      buildSpeakOptions(settings, {
+        onLoading: () => setTestingVoice(true),
+        onStart: () => setTestingVoice(true),
+        onEnd: () => setTestingVoice(false),
+        onNotice: (msg) => setVoiceNotice(msg),
+        onError: (msg) => setVoiceError(msg),
+      }),
+    );
   };
+
+  const providerOptions: Array<{
+    id: TtsProvider;
+    title: string;
+    subtitle: string;
+    icon: typeof Zap;
+  }> = [
+    {
+      id: 'groq',
+      title: 'Groq Orpheus',
+      subtitle: 'Sehr schnell, klar & natürlich',
+      icon: Zap,
+    },
+    {
+      id: 'gemini',
+      title: 'Google Gemini',
+      subtitle: 'Besonders warm & ausdrucksstark',
+      icon: Sparkles,
+    },
+    {
+      id: 'browser',
+      title: 'Browser-Stimme',
+      subtitle: 'Offline & ohne API-Limit (einfacher Klang)',
+      icon: Volume2,
+    },
+  ];
 
   const accents: Array<{ id: AccentOption; label: string }> = [
     { id: 'en-GB', label: 'Britisch (en-GB)' },
@@ -106,9 +164,261 @@ export function SettingsView({
           Einstellungen
         </h1>
         <p className="text-sm text-ink-muted">
-          Alle Schlüssel und Einstellungen bleiben ausschließlich lokal auf diesem Gerät.
+          Wähle deine Lieblingsstimme und verwalte lokale Einstellungen.
         </p>
       </header>
+
+      {/* Voice & KI TTS */}
+      <section className="flex flex-col gap-4 rounded-2xl border border-line bg-card p-4 shadow-xs">
+        <div className="flex flex-col gap-1">
+          <h2 className="text-base font-semibold text-ink">
+            KI-Stimme &amp; Aussprache
+          </h2>
+          <p className="text-xs leading-relaxed text-ink-muted">
+            Läuft das kostenlose Limit eines Anbieters voll, wechselt die App automatisch und nahtlos mit einem kurzen Hinweis zum anderen.
+          </p>
+        </div>
+
+        <div className="flex flex-col gap-2">
+          {providerOptions.map((opt) => {
+            const Icon = opt.icon;
+            const active = settings.ttsProvider === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                aria-pressed={active}
+                onClick={() => {
+                  onUpdateSettings({ ttsProvider: opt.id });
+                  setVoiceNotice(null);
+                  setVoiceError(null);
+                }}
+                className={`flex items-center gap-3 rounded-xl border px-3.5 py-3 text-left transition active:scale-[0.99] ${
+                  active
+                    ? 'border-brand bg-brand-soft'
+                    : 'border-line bg-surface hover:bg-subtle'
+                }`}
+              >
+                <span
+                  className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${
+                    active ? 'bg-brand text-brand-ink' : 'bg-subtle text-brand'
+                  }`}
+                >
+                  <Icon className="h-4 w-4" aria-hidden="true" />
+                </span>
+                <span className="flex min-w-0 flex-1 flex-col">
+                  <span className="text-sm font-semibold text-ink">
+                    {opt.title}
+                  </span>
+                  <span className="text-xs text-ink-muted">{opt.subtitle}</span>
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {settings.ttsProvider === 'groq' && (
+          <div className="flex flex-col gap-1.5">
+            <label
+              htmlFor="groq-voice"
+              className="text-sm font-semibold text-ink"
+            >
+              Groq-Stimme (Orpheus)
+            </label>
+            <select
+              id="groq-voice"
+              value={settings.groqVoice}
+              onChange={(e) =>
+                onUpdateSettings({ groqVoice: e.target.value as GroqVoiceId })
+              }
+              className="h-12 w-full rounded-xl border border-line bg-surface px-3 text-sm text-ink focus:border-brand focus:outline-none"
+            >
+              {GROQ_VOICES.map((v) => (
+                <option key={v.id} value={v.id}>
+                  {v.label}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
+        {settings.ttsProvider === 'gemini' && (
+          <div className="flex flex-col gap-1.5">
+            <label
+              htmlFor="gemini-voice"
+              className="text-sm font-semibold text-ink"
+            >
+              Gemini-Stimme
+            </label>
+            <select
+              id="gemini-voice"
+              value={settings.geminiVoice}
+              onChange={(e) =>
+                onUpdateSettings({
+                  geminiVoice: e.target.value as GeminiVoiceId,
+                })
+              }
+              className="h-12 w-full rounded-xl border border-line bg-surface px-3 text-sm text-ink focus:border-brand focus:outline-none"
+            >
+              {GEMINI_VOICES.map((v) => (
+                <option key={v.id} value={v.id}>
+                  {v.label}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
+        {settings.ttsProvider === 'browser' && (
+          <>
+            <div className="flex flex-col gap-1.5">
+              <span className="text-sm font-semibold text-ink">
+                Bevorzugter Akzent
+              </span>
+              <div className="grid grid-cols-2 gap-2">
+                {accents.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    aria-pressed={settings.preferredAccent === opt.id}
+                    onClick={() =>
+                      onUpdateSettings({
+                        preferredAccent: opt.id,
+                        selectedVoiceUri: '',
+                      })
+                    }
+                    className={`h-11 rounded-xl border text-sm font-semibold transition active:scale-95 ${
+                      settings.preferredAccent === opt.id
+                        ? 'border-brand bg-brand-soft text-brand'
+                        : 'border-line bg-surface text-ink hover:bg-subtle'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <label
+                htmlFor="voice-select"
+                className="text-sm font-semibold text-ink"
+              >
+                Englische Browser-Stimme
+              </label>
+              <select
+                id="voice-select"
+                value={settings.selectedVoiceUri}
+                onChange={(e) =>
+                  onUpdateSettings({ selectedVoiceUri: e.target.value })
+                }
+                disabled={!ttsSupported}
+                className="h-12 w-full rounded-xl border border-line bg-surface px-3 text-sm text-ink focus:border-brand focus:outline-none disabled:opacity-50"
+              >
+                <option value="">Automatisch (beste englische Stimme)</option>
+                {voices.map((v) => (
+                  <option key={v.voiceURI} value={v.voiceURI}>
+                    {v.name} ({v.lang})
+                  </option>
+                ))}
+              </select>
+            </div>
+          </>
+        )}
+
+        <div className="flex flex-col gap-2">
+          <div className="flex items-center justify-between">
+            <label
+              htmlFor="speech-rate"
+              className="text-sm font-semibold text-ink"
+            >
+              Sprechtempo
+            </label>
+            <span className="rounded-lg bg-subtle px-2 py-0.5 text-xs font-semibold tabular-nums text-ink">
+              {settings.speechRate.toFixed(2).replace('.', ',')}×
+            </span>
+          </div>
+          <input
+            id="speech-rate"
+            type="range"
+            min={0.75}
+            max={1.2}
+            step={0.05}
+            value={settings.speechRate}
+            onChange={(e) =>
+              onUpdateSettings({ speechRate: parseFloat(e.target.value) })
+            }
+            className="w-full cursor-pointer"
+          />
+          <div className="flex items-center justify-between text-xs text-ink-muted">
+            <span>Etwas langsamer</span>
+            <span>Normal</span>
+            <span>Flotter</span>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={handleTestVoice}
+          className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-line bg-subtle text-sm font-semibold text-ink transition hover:bg-line/70 active:scale-95"
+        >
+          {testingVoice ? (
+            <Loader2 className="h-4 w-4 animate-spin text-brand" aria-hidden="true" />
+          ) : (
+            <Volume2 className="h-4 w-4 text-brand" aria-hidden="true" />
+          )}
+          <span>Stimme testen</span>
+        </button>
+
+        {voiceNotice && (
+          <p
+            role="status"
+            className="flex items-center gap-2 rounded-xl bg-brand-soft px-3 py-2 text-xs text-ink"
+          >
+            <Info className="h-4 w-4 shrink-0 text-brand" aria-hidden="true" />
+            <span>{voiceNotice}</span>
+          </p>
+        )}
+
+        {voiceError && (
+          <p
+            role="alert"
+            className="flex items-center gap-2 rounded-xl bg-danger-soft px-3 py-2 text-xs text-danger"
+          >
+            <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>{voiceError}</span>
+          </p>
+        )}
+
+        <div className="flex flex-col gap-3 pt-1">
+          <label className="flex cursor-pointer items-center justify-between gap-3">
+            <span className="text-sm text-ink">
+              Antworten automatisch vorlesen
+            </span>
+            <input
+              type="checkbox"
+              checked={settings.autoSpeak}
+              onChange={(e) =>
+                onUpdateSettings({ autoSpeak: e.target.checked })
+              }
+              className="h-5 w-5 cursor-pointer"
+            />
+          </label>
+          <label className="flex cursor-pointer items-center justify-between gap-3">
+            <span className="text-sm text-ink">
+              Transkript standardmäßig anzeigen
+            </span>
+            <input
+              type="checkbox"
+              checked={settings.showTranscriptByDefault}
+              onChange={(e) =>
+                onUpdateSettings({ showTranscriptByDefault: e.target.checked })
+              }
+              className="h-5 w-5 cursor-pointer"
+            />
+          </label>
+        </div>
+      </section>
 
       {/* API Keys */}
       <section className="flex flex-col gap-4 rounded-2xl border border-line bg-card p-4 shadow-xs">
@@ -119,13 +429,25 @@ export function SettingsView({
           />
           <div>
             <h2 className="text-base font-semibold text-ink">
-              Kostenlose KI-Schlüssel (lokal)
+              API-Schlüssel &amp; Datenschutz
             </h2>
             <p className="text-xs leading-relaxed text-ink-muted">
-              Nichts wird in die Cloud oder nach GitHub hochgeladen.
+              Schlüssel werden niemals ins öffentliche GitHub-Repository hochgeladen.
             </p>
           </div>
         </div>
+
+        {proxyActive && (
+          <div className="flex items-start gap-2.5 rounded-xl border border-success/30 bg-success-soft p-3 text-xs leading-relaxed text-ink">
+            <CheckCircle2
+              className="mt-0.5 h-4 w-4 shrink-0 text-success"
+              aria-hidden="true"
+            />
+            <span>
+              <strong>Sicherer Server-Proxy aktiv:</strong> Deine API-Schlüssel liegen geschützt auf dem Server. Optional kannst du unten eigene Schlüssel zum Überschreiben eintragen.
+            </span>
+          </div>
+        )}
 
         {/* Gemini API Key */}
         <div className="flex flex-col gap-1.5">
@@ -134,7 +456,7 @@ export function SettingsView({
               htmlFor="gemini-key"
               className="text-sm font-semibold text-ink"
             >
-              Google Gemini API-Key (erforderlich)
+              Google Gemini API-Key {proxyActive ? '(optional)' : '(erforderlich)'}
             </label>
             <a
               href="https://aistudio.google.com/apikey"
@@ -157,7 +479,7 @@ export function SettingsView({
                 onUpdateSettings({ geminiApiKey: e.target.value });
                 setGeminiTestResult(null);
               }}
-              placeholder="AIza..."
+              placeholder="AQ.... oder AIza..."
               className="h-12 min-w-0 flex-1 rounded-xl border border-line bg-surface px-3.5 text-sm text-ink placeholder:text-ink-muted focus:border-brand focus:outline-none"
             />
             <button
@@ -179,7 +501,9 @@ export function SettingsView({
             <button
               type="button"
               onClick={handleTestGemini}
-              disabled={!settings.geminiApiKey.trim() || testingGemini}
+              disabled={
+                (!settings.geminiApiKey.trim() && !proxyActive) || testingGemini
+              }
               className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-brand-soft px-3.5 text-xs font-semibold text-brand transition hover:opacity-90 disabled:opacity-45"
             >
               {testingGemini && (
@@ -236,7 +560,7 @@ export function SettingsView({
               htmlFor="groq-key"
               className="text-sm font-semibold text-ink"
             >
-              Groq API-Key (optional, Whisper)
+              Groq API-Key (optional, Whisper &amp; Orpheus)
             </label>
             <a
               href="https://console.groq.com/keys"
@@ -275,138 +599,8 @@ export function SettingsView({
             </button>
           </div>
           <p className="text-xs leading-relaxed text-ink-muted">
-            Mit Groq-Key nutzt die App das sehr genaue <code className="rounded bg-subtle px-1 py-0.5 text-[11px]">whisper-large-v3-turbo</code>. Ohne Key springt automatisch die integrierte Browser-Spracherkennung ein.
+            Ermöglicht <code className="rounded bg-subtle px-1 py-0.5 text-[11px]">whisper-large-v3-turbo</code> (Spracherkennung) und die schnelle <code className="rounded bg-subtle px-1 py-0.5 text-[11px]">orpheus-v1-english</code> KI-Stimme.
           </p>
-        </div>
-      </section>
-
-      {/* Voice & TTS */}
-      <section className="flex flex-col gap-4 rounded-2xl border border-line bg-card p-4 shadow-xs">
-        <h2 className="text-base font-semibold text-ink">
-          Stimme &amp; Aussprache
-        </h2>
-
-        <div className="flex flex-col gap-1.5">
-          <span className="text-sm font-semibold text-ink">
-            Bevorzugter Akzent
-          </span>
-          <div className="grid grid-cols-2 gap-2">
-            {accents.map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                aria-pressed={settings.preferredAccent === opt.id}
-                onClick={() =>
-                  onUpdateSettings({
-                    preferredAccent: opt.id,
-                    selectedVoiceUri: '',
-                  })
-                }
-                className={`h-11 rounded-xl border text-sm font-semibold transition active:scale-95 ${
-                  settings.preferredAccent === opt.id
-                    ? 'border-brand bg-brand-soft text-brand'
-                    : 'border-line bg-surface text-ink hover:bg-subtle'
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="flex flex-col gap-1.5">
-          <label
-            htmlFor="voice-select"
-            className="text-sm font-semibold text-ink"
-          >
-            Englische Stimme
-          </label>
-          <select
-            id="voice-select"
-            value={settings.selectedVoiceUri}
-            onChange={(e) =>
-              onUpdateSettings({ selectedVoiceUri: e.target.value })
-            }
-            disabled={!ttsSupported}
-            className="h-12 w-full rounded-xl border border-line bg-surface px-3 text-sm text-ink focus:border-brand focus:outline-none disabled:opacity-50"
-          >
-            <option value="">Automatisch (beste englische Stimme)</option>
-            {voices.map((v) => (
-              <option key={v.voiceURI} value={v.voiceURI}>
-                {v.name} ({v.lang})
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div className="flex flex-col gap-2">
-          <div className="flex items-center justify-between">
-            <label
-              htmlFor="speech-rate"
-              className="text-sm font-semibold text-ink"
-            >
-              Sprechtempo
-            </label>
-            <span className="rounded-lg bg-subtle px-2 py-0.5 text-xs font-semibold tabular-nums text-ink">
-              {settings.speechRate.toFixed(2).replace('.', ',')}×
-            </span>
-          </div>
-          <input
-            id="speech-rate"
-            type="range"
-            min={0.75}
-            max={1.2}
-            step={0.05}
-            value={settings.speechRate}
-            onChange={(e) =>
-              onUpdateSettings({ speechRate: parseFloat(e.target.value) })
-            }
-            className="w-full cursor-pointer"
-          />
-          <div className="flex items-center justify-between text-xs text-ink-muted">
-            <span>Etwas langsamer</span>
-            <span>Normal</span>
-            <span>Flotter</span>
-          </div>
-        </div>
-
-        <button
-          type="button"
-          onClick={handleTestVoice}
-          disabled={!ttsSupported}
-          className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-line bg-subtle text-sm font-semibold text-ink transition hover:bg-line/70 active:scale-95 disabled:opacity-50"
-        >
-          <Volume2 className="h-4 w-4 text-brand" aria-hidden="true" />
-          <span>Stimme testen</span>
-        </button>
-
-        <div className="flex flex-col gap-3 pt-1">
-          <label className="flex cursor-pointer items-center justify-between gap-3">
-            <span className="text-sm text-ink">
-              Antworten automatisch vorlesen
-            </span>
-            <input
-              type="checkbox"
-              checked={settings.autoSpeak}
-              onChange={(e) =>
-                onUpdateSettings({ autoSpeak: e.target.checked })
-              }
-              className="h-5 w-5 cursor-pointer"
-            />
-          </label>
-          <label className="flex cursor-pointer items-center justify-between gap-3">
-            <span className="text-sm text-ink">
-              Transkript standardmäßig anzeigen
-            </span>
-            <input
-              type="checkbox"
-              checked={settings.showTranscriptByDefault}
-              onChange={(e) =>
-                onUpdateSettings({ showTranscriptByDefault: e.target.checked })
-              }
-              className="h-5 w-5 cursor-pointer"
-            />
-          </label>
         </div>
       </section>
 

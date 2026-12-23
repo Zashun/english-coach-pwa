@@ -1,13 +1,40 @@
-import type { AppSettings, SavedPhrase, SessionRecord } from '../types';
+import type {
+  AppSettings,
+  GeminiVoiceId,
+  GroqVoiceId,
+  SavedPhrase,
+  SessionRecord,
+  TtsProvider,
+} from '../types';
 
 const SETTINGS_KEY = 'english_coach_v1_settings';
 const PHRASES_KEY = 'english_coach_v1_phrases';
 const SESSIONS_KEY = 'english_coach_v1_sessions';
 
+const VALID_TTS_PROVIDERS: TtsProvider[] = ['groq', 'gemini', 'browser'];
+const VALID_GROQ_VOICES: GroqVoiceId[] = [
+  'hannah',
+  'autumn',
+  'diana',
+  'daniel',
+  'austin',
+  'troy',
+];
+const VALID_GEMINI_VOICES: GeminiVoiceId[] = [
+  'Aoede',
+  'Kore',
+  'Leda',
+  'Puck',
+  'Charon',
+];
+
 export const DEFAULT_SETTINGS: AppSettings = {
   groqApiKey: '',
   geminiApiKey: '',
   geminiModel: 'gemini-2.5-flash',
+  ttsProvider: 'groq',
+  groqVoice: 'hannah',
+  geminiVoice: 'Aoede',
   preferredAccent: 'en-GB',
   selectedVoiceUri: '',
   speechRate: 0.95,
@@ -35,11 +62,34 @@ function writeJson<T>(key: string, value: T): void {
 
 export function loadSettings(): AppSettings {
   const stored = readJson<Partial<AppSettings>>(SETTINGS_KEY, {});
+  const ttsProvider: TtsProvider = VALID_TTS_PROVIDERS.includes(
+    stored.ttsProvider as TtsProvider,
+  )
+    ? (stored.ttsProvider as TtsProvider)
+    : DEFAULT_SETTINGS.ttsProvider;
+
+  const groqVoice: GroqVoiceId = VALID_GROQ_VOICES.includes(
+    stored.groqVoice as GroqVoiceId,
+  )
+    ? (stored.groqVoice as GroqVoiceId)
+    : DEFAULT_SETTINGS.groqVoice;
+
+  const geminiVoice: GeminiVoiceId = VALID_GEMINI_VOICES.includes(
+    stored.geminiVoice as GeminiVoiceId,
+  )
+    ? (stored.geminiVoice as GeminiVoiceId)
+    : DEFAULT_SETTINGS.geminiVoice;
+
   return {
     ...DEFAULT_SETTINGS,
     ...stored,
+    ttsProvider,
+    groqVoice,
+    geminiVoice,
     speechRate:
-      typeof stored.speechRate === 'number' && stored.speechRate >= 0.6 && stored.speechRate <= 1.5
+      typeof stored.speechRate === 'number' &&
+      stored.speechRate >= 0.6 &&
+      stored.speechRate <= 1.5
         ? stored.speechRate
         : DEFAULT_SETTINGS.speechRate,
   };

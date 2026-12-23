@@ -10,6 +10,7 @@ import {
   Utensils,
 } from 'lucide-react';
 import { SCENARIOS } from '../data/scenarios';
+import { isProxyConfigured } from '../services/proxy';
 import type { Scenario } from '../types';
 
 interface HomeViewProps {
@@ -47,6 +48,10 @@ export function HomeView({
   onOpenSettings,
   onOpenPhrasebook,
 }: HomeViewProps) {
+  const proxyActive = isProxyConfigured();
+  const isReady = hasGeminiKey || proxyActive;
+  const usesGroqStt = hasGroqKey || proxyActive;
+
   return (
     <div className="mx-auto flex w-full max-w-2xl flex-col gap-5 px-4 pt-6 pb-28">
       <header className="flex flex-col gap-1.5">
@@ -64,7 +69,7 @@ export function HomeView({
         </p>
       </header>
 
-      {!hasGeminiKey && (
+      {!isReady && (
         <button
           type="button"
           onClick={onOpenSettings}
@@ -112,7 +117,7 @@ export function HomeView({
             Szenario wählen
           </h2>
           <span className="text-xs font-medium text-ink-muted">
-            {hasGroqKey ? 'Mikrofon: Groq Whisper' : 'Mikrofon: Browser'}
+            {usesGroqStt ? 'Groq Whisper · KI-Stimme' : 'Mikrofon: Browser'}
           </span>
         </div>
 

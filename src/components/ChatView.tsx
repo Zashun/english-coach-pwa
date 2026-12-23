@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   Eye,
   EyeOff,
+  Info,
   Keyboard,
   Loader2,
   Mic,
@@ -16,8 +17,14 @@ import {
 } from 'lucide-react';
 import type { AppSettings, ChatMessage, Scenario, VoiceStatus } from '../types';
 import { sendConversationTurn } from '../services/gemini';
+import { isProxyConfigured } from '../services/proxy';
 import { SpeechRecorder } from '../services/stt';
-import { speakText, stopSpeaking } from '../services/tts';
+import {
+  buildSpeakOptions,
+  primeAudioPlayback,
+  speakText,
+  stopSpeaking,
+} from '../services/tts';
 
 interface ChatViewProps {
   scenario: Scenario;
@@ -46,6 +53,10 @@ const STATUS_META: Record<VoiceStatus, { label: string; hint: string }> = {
     label: 'Denkt nach...',
     hint: 'Dein Gesprächspartner überlegt sich eine Antwort.',
   },
+  'loading-audio': {
+    label: 'Stimme lädt...',
+    hint: 'Die natürliche KI-Stimme wird kurz vorbereitet.',
+  },
   speaking: {
     label: 'Spricht...',
     hint: 'Hör einfach zu – oder tippe aufs Mikrofon zum Unterbrechen.',
@@ -69,10 +80,12 @@ export function ChatView({
   const [draftText, setDraftText] = useState('');
   const [interimText, setInterimText] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [needsSettings, setNeedsSettings] = useState(false);
 
   const recorderRef = useRef<SpeechRecorder | null>(null);
   const stopTtsRef = useRef<(() => void) | null>(null);
+  const noticeTimerRef = useRef<number | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const messagesRef = useRef<ChatMessage[]>(messages);
   const hasAutoPlayedRef = useRef(false);
@@ -85,31 +98,50 @@ export function ChatView({
     .reverse()
     .find((m) => m.role === 'assistant');
 
+  const showNotice = useCallback((msg: string) => {
+    if (!mountedRef.current) return;
+    setNotice(msg);
+    if (noticeTimerRef.current !== null) {
+      window.clearTimeout(noticeTimerRef.current);
+    }
+    noticeTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) {
+        setNotice(null);
+      }
+      noticeTimerRef.current = null;
+    }, 6500);
+  }, []);
+
   const playVoice = useCallback(
     (text: string) => {
       stopTtsRef.current?.();
-      setStatus('speaking');
-      stopTtsRef.current = speakText(text, {
-        accent: settings.preferredAccent,
-        voiceUri: settings.selectedVoiceUri,
-        rate: settings.speechRate,
-        onStart: () => {
-          if (mountedRef.current) setStatus('speaking');
-        },
-        onEnd: () => {
-          if (mountedRef.current) {
-            setStatus((prev) => (prev === 'speaking' ? 'idle' : prev));
-          }
-        },
-        onError: (msg) => {
-          if (mountedRef.current) {
-            setError(msg);
-            setNeedsSettings(false);
-          }
-        },
-      });
+      stopTtsRef.current = speakText(
+        text,
+        buildSpeakOptions(settings, {
+          onLoading: () => {
+            if (mountedRef.current) setStatus('loading-audio');
+          },
+          onStart: () => {
+            if (mountedRef.current) setStatus('speaking');
+          },
+          onEnd: () => {
+            if (mountedRef.current) {
+              setStatus((prev) =>
+                prev === 'speaking' || prev === 'loading-audio' ? 'idle' : prev,
+              );
+            }
+          },
+          onNotice: showNotice,
+          onError: (msg) => {
+            if (mountedRef.current) {
+              setError(msg);
+              setNeedsSettings(false);
+            }
+          },
+        }),
+      );
     },
-    [settings.preferredAccent, settings.selectedVoiceUri, settings.speechRate],
+    [settings, showNotice],
   );
 
   // Auto-speak the opening greeting once when entering a fresh chat
@@ -129,6 +161,9 @@ export function ChatView({
 
     return () => {
       mountedRef.current = false;
+      if (noticeTimerRef.current !== null) {
+        window.clearTimeout(noticeTimerRef.current);
+      }
       recorderRef.current?.cancel();
       stopTtsRef.current?.();
       stopSpeaking();
@@ -147,7 +182,7 @@ export function ChatView({
       const cleaned = rawText.trim();
       if (!cleaned) return;
 
-      if (!settings.geminiApiKey.trim()) {
+      if (!settings.geminiApiKey.trim() && !isProxyConfigured()) {
         setError(
           'Bitte trage zuerst deinen kostenlosen Gemini-API-Key in den Einstellungen ein.',
         );
@@ -215,6 +250,8 @@ export function ChatView({
   );
 
   const handleToggleRecording = async () => {
+    primeAudioPlayback();
+
     const recorder = recorderRef.current;
     if (!recorder) return;
 
@@ -274,12 +311,18 @@ export function ChatView({
 
   const handleSendDraft = async (event: React.FormEvent) => {
     event.preventDefault();
+    primeAudioPlayback();
     const text = draftText.trim();
     if (!text || status === 'thinking' || status === 'transcribing') return;
     stopTtsRef.current?.();
     stopSpeaking();
     setDraftText('');
     await submitUserText(text);
+  };
+
+  const handleReplay = (text: string) => {
+    primeAudioPlayback();
+    playVoice(text);
   };
 
   const handleStopSpeaking = () => {
@@ -304,7 +347,9 @@ export function ChatView({
 
   const statusInfo = STATUS_META[status];
   const isBusy = status === 'transcribing' || status === 'thinking';
-  const usingGroq = settings.groqApiKey.trim().length > 0;
+  const isSpeakingOrLoading =
+    status === 'speaking' || status === 'loading-audio';
+  const usingGroq = settings.groqApiKey.trim().length > 0 || isProxyConfigured();
 
   return (
     <div className="mx-auto flex h-dvh w-full max-w-2xl flex-col bg-surface">
@@ -330,7 +375,9 @@ export function ChatView({
           type="button"
           onClick={() => setShowTranscript((prev) => !prev)}
           aria-pressed={showTranscript}
-          aria-label={showTranscript ? 'Transkript ausblenden' : 'Transkript anzeigen'}
+          aria-label={
+            showTranscript ? 'Transkript ausblenden' : 'Transkript anzeigen'
+          }
           className={`flex h-11 items-center gap-1.5 rounded-xl px-3 text-sm font-medium transition active:scale-95 ${
             showTranscript
               ? 'bg-brand-soft text-brand'
@@ -355,6 +402,25 @@ export function ChatView({
           <span>Feedback</span>
         </button>
       </header>
+
+      {/* Seamless voice fallback notice */}
+      {notice && (
+        <div
+          role="status"
+          className="mx-4 mt-3 flex items-center gap-2.5 rounded-2xl border border-brand/30 bg-brand-soft px-3.5 py-2.5 text-xs font-medium text-ink"
+        >
+          <Info className="h-4 w-4 shrink-0 text-brand" aria-hidden="true" />
+          <p className="flex-1 leading-snug">{notice}</p>
+          <button
+            type="button"
+            onClick={() => setNotice(null)}
+            aria-label="Hinweis schließen"
+            className="rounded-lg p-1 text-ink-muted hover:bg-card/60"
+          >
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        </div>
+      )}
 
       {/* Error banner */}
       {error && (
@@ -407,7 +473,7 @@ export function ChatView({
                 className={`relative flex h-28 w-28 items-center justify-center rounded-full border-2 transition ${
                   status === 'listening'
                     ? 'border-danger bg-danger-soft text-danger'
-                    : status === 'speaking'
+                    : isSpeakingOrLoading
                       ? 'border-brand bg-brand-soft text-brand'
                       : 'border-line bg-card text-brand'
                 }`}
@@ -419,14 +485,18 @@ export function ChatView({
                         key={idx}
                         className="animate-wave-bar w-2 rounded-full bg-brand"
                         style={{
-                          height: idx === 2 ? 44 : idx === 1 || idx === 3 ? 32 : 20,
+                          height:
+                            idx === 2 ? 44 : idx === 1 || idx === 3 ? 32 : 20,
                           animationDelay: `${idx * 0.12}s`,
                         }}
                       />
                     ))}
                   </div>
-                ) : isBusy ? (
-                  <Loader2 className="h-10 w-10 animate-spin" aria-hidden="true" />
+                ) : isBusy || status === 'loading-audio' ? (
+                  <Loader2
+                    className="h-10 w-10 animate-spin"
+                    aria-hidden="true"
+                  />
                 ) : (
                   <Mic className="h-10 w-10" aria-hidden="true" />
                 )}
@@ -434,7 +504,9 @@ export function ChatView({
             </div>
 
             <div className="flex max-w-sm flex-col gap-1.5">
-              <p className="text-xl font-semibold text-ink">{statusInfo.label}</p>
+              <p className="text-xl font-semibold text-ink">
+                {statusInfo.label}
+              </p>
               <p className="text-sm leading-relaxed text-ink-muted">
                 {statusInfo.hint}
               </p>
@@ -445,21 +517,27 @@ export function ChatView({
                 <button
                   type="button"
                   onClick={() =>
-                    status === 'speaking'
+                    isSpeakingOrLoading
                       ? handleStopSpeaking()
-                      : playVoice(lastAssistantMessage.text)
+                      : handleReplay(lastAssistantMessage.text)
                   }
                   disabled={status === 'listening' || isBusy}
                   className="inline-flex h-12 items-center gap-2 rounded-full border border-line bg-card px-5 text-sm font-semibold text-ink shadow-xs transition hover:border-brand/50 active:scale-95 disabled:opacity-45"
                 >
-                  {status === 'speaking' ? (
+                  {isSpeakingOrLoading ? (
                     <>
-                      <VolumeX className="h-4 w-4 text-brand" aria-hidden="true" />
+                      <VolumeX
+                        className="h-4 w-4 text-brand"
+                        aria-hidden="true"
+                      />
                       <span>Stopp</span>
                     </>
                   ) : (
                     <>
-                      <Volume2 className="h-4 w-4 text-brand" aria-hidden="true" />
+                      <Volume2
+                        className="h-4 w-4 text-brand"
+                        aria-hidden="true"
+                      />
                       <span>Nochmal anhören</span>
                     </>
                   )}
@@ -507,7 +585,7 @@ export function ChatView({
                     {isCoach && (
                       <button
                         type="button"
-                        onClick={() => playVoice(msg.text)}
+                        onClick={() => handleReplay(msg.text)}
                         className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-brand-soft px-3 py-1 text-xs font-semibold text-brand transition hover:opacity-85 active:scale-95"
                       >
                         <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -532,7 +610,10 @@ export function ChatView({
 
             {status === 'thinking' && (
               <div className="flex items-center gap-2 px-1 py-2 text-sm text-ink-muted">
-                <Loader2 className="h-4 w-4 animate-spin text-brand" aria-hidden="true" />
+                <Loader2
+                  className="h-4 w-4 animate-spin text-brand"
+                  aria-hidden="true"
+                />
                 <span>Denkt nach...</span>
               </div>
             )}

@@ -1,4 +1,5 @@
 import type { AccentOption } from '../types';
+import { isProxyConfigured, PROXY_URL } from './proxy';
 
 // Local minimal types for Web Speech API (not present in all TypeScript lib builds)
 interface SpeechRecognitionAlternativeLike {
@@ -93,25 +94,37 @@ async function transcribeWithGroq(
   extension: string,
   apiKey: string,
 ): Promise<string> {
+  const useProxy = !apiKey.trim() && isProxyConfigured();
   const formData = new FormData();
   const file = new File([blob], `recording.${extension}`, {
     type: blob.type || `audio/${extension}`,
   });
   formData.append('file', file);
-  formData.append('model', 'whisper-large-v3-turbo');
-  formData.append('language', 'en');
-  formData.append('response_format', 'json');
-  formData.append('temperature', '0');
 
   let response: Response;
   try {
-    response = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiKey.trim()}`,
-      },
-      body: formData,
-    });
+    if (useProxy) {
+      formData.append('action', 'stt');
+      response = await fetch(PROXY_URL, {
+        method: 'POST',
+        body: formData,
+      });
+    } else {
+      formData.append('model', 'whisper-large-v3-turbo');
+      formData.append('language', 'en');
+      formData.append('response_format', 'json');
+      formData.append('temperature', '0');
+      response = await fetch(
+        'https://api.groq.com/openai/v1/audio/transcriptions',
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${apiKey.trim()}`,
+          },
+          body: formData,
+        },
+      );
+    }
   } catch {
     throw new Error(
       'Groq konnte nicht erreicht werden. Prüfe deine Internetverbindung.',
@@ -158,8 +171,9 @@ export class SpeechRecorder {
   async start(options: SttStartOptions): Promise<'groq' | 'browser'> {
     this.cancel();
     const trimmedGroq = options.groqApiKey.trim();
+    const canUseGroq = trimmedGroq.length > 0 || isProxyConfigured();
 
-    if (trimmedGroq) {
+    if (canUseGroq) {
       if (!isMediaRecorderSupported()) {
         throw new Error(
           'Dieser Browser unterstützt keine Audioaufnahme. Bitte einen aktuellen Browser verwenden oder Text eingeben.',
@@ -246,7 +260,10 @@ export class SpeechRecorder {
       if (event.error === 'no-speech' || event.error === 'aborted') {
         return;
       }
-      if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+      if (
+        event.error === 'not-allowed' ||
+        event.error === 'service-not-allowed'
+      ) {
         this.browserError =
           'Mikrofonzugriff wurde verweigert. Bitte erlaube das Mikrofon im Browser.';
       } else if (event.error === 'network') {
@@ -304,12 +321,20 @@ export class SpeechRecorder {
       this.mode = null;
 
       if (durationMs < 350 || blob.size < 1000) {
-        throw new Error('Die Aufnahme war zu kurz. Bitte halte kurz länger oder sprich etwas lauter.');
+        throw new Error(
+          'Die Aufnahme war zu kurz. Bitte halte kurz länger oder sprich etwas lauter.',
+        );
       }
 
-      const text = await transcribeWithGroq(blob, this.extension, this.groqApiKey);
+      const text = await transcribeWithGroq(
+        blob,
+        this.extension,
+        this.groqApiKey,
+      );
       if (!text) {
-        throw new Error('Ich habe leider nichts verstanden. Bitte versuche es noch einmal.');
+        throw new Error(
+          'Ich habe leider nichts verstanden. Bitte versuche es noch einmal.',
+        );
       }
       return text;
     }
@@ -345,7 +370,9 @@ export class SpeechRecorder {
         throw new Error(err);
       }
       if (!combined) {
-        throw new Error('Ich habe leider nichts verstanden. Bitte versuche es noch einmal.');
+        throw new Error(
+          'Ich habe leider nichts verstanden. Bitte versuche es noch einmal.',
+        );
       }
       return combined;
     }

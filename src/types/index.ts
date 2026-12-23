@@ -4,11 +4,24 @@ export type AccentOption = 'en-GB' | 'en-US';
 
 export type ThemePreference = 'system' | 'light' | 'dark';
 
+export type TtsProvider = 'groq' | 'gemini' | 'browser';
+
+export type GroqVoiceId =
+  | 'hannah'
+  | 'autumn'
+  | 'diana'
+  | 'daniel'
+  | 'austin'
+  | 'troy';
+
+export type GeminiVoiceId = 'Aoede' | 'Kore' | 'Leda' | 'Puck' | 'Charon';
+
 export type VoiceStatus =
   | 'idle'
   | 'listening'
   | 'transcribing'
   | 'thinking'
+  | 'loading-audio'
   | 'speaking';
 
 export interface Scenario {
@@ -74,6 +87,9 @@ export interface AppSettings {
   groqApiKey: string;
   geminiApiKey: string;
   geminiModel: string;
+  ttsProvider: TtsProvider;
+  groqVoice: GroqVoiceId;
+  geminiVoice: GeminiVoiceId;
   preferredAccent: AccentOption;
   selectedVoiceUri: string;
   speechRate: number;

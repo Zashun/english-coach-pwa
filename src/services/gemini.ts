@@ -1,4 +1,5 @@
 import type { ChatMessage, FeedbackResult, Scenario } from '../types';
+import { isProxyConfigured, PROXY_URL } from './proxy';
 
 export interface GeminiModelOption {
   id: string;
@@ -75,7 +76,9 @@ async function callGemini(
   model: string,
   payload: Record<string, unknown>,
 ): Promise<string> {
-  if (!apiKey.trim()) {
+  const useProxy = !apiKey.trim() && isProxyConfigured();
+
+  if (!useProxy && !apiKey.trim()) {
     throw new Error(
       'Bitte trage zuerst deinen kostenlosen Gemini-API-Key in den Einstellungen ein.',
     );
@@ -83,13 +86,23 @@ async function callGemini(
 
   let response: Response;
   try {
-    response = await fetch(getEndpoint(model, apiKey), {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(payload),
-    });
+    if (useProxy) {
+      response = await fetch(PROXY_URL, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ action: 'gemini', model, payload }),
+      });
+    } else {
+      response = await fetch(getEndpoint(model, apiKey), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+      });
+    }
   } catch {
     throw new Error(
       'Gemini konnte nicht erreicht werden. Prüfe deine Internetverbindung.',
@@ -108,7 +121,9 @@ async function callGemini(
     .trim();
 
   if (!text) {
-    throw new Error('Gemini hat keine Antwort zurückgegeben. Bitte versuche es noch einmal.');
+    throw new Error(
+      'Gemini hat keine Antwort zurückgegeben. Bitte versuche es noch einmal.',
+    );
   }
 
   return text;
@@ -129,7 +144,7 @@ export async function sendConversationTurn(params: {
     '- Stay completely in character and keep the conversation flowing smoothly.',
     '- DO NOT interrupt to correct grammar or vocabulary errors during the conversation—feedback comes later.',
     '- If the user writes something slightly awkward but understandable, simply respond warmly and naturally.',
-    '- Keep replies short and conversational: 2 to 4 spoken sentences.',
+    '- Keep replies concise and conversational: 2 to 3 short spoken sentences (around 20–50 words).',
     '- Usually end with one natural, easy-to-answer follow-up question.',
     '- Output plain spoken text ONLY: no markdown, no asterisks, no bullet points, no emojis, no stage directions.',
   ].join('\n');
@@ -146,7 +161,7 @@ export async function sendConversationTurn(params: {
     contents,
     generationConfig: {
       temperature: 0.85,
-      maxOutputTokens: 260,
+      maxOutputTokens: 220,
     },
   });
 
@@ -251,7 +266,9 @@ export async function generateFeedback(params: {
         ? parsed.summary.trim()
         : 'Toll gemacht! Du hast das Gespräch aktiv geführt.',
     strengths: Array.isArray(parsed.strengths)
-      ? parsed.strengths.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+      ? parsed.strengths.filter(
+          (s): s is string => typeof s === 'string' && s.trim().length > 0,
+        )
       : [],
     naturalPhrases: Array.isArray(parsed.naturalPhrases)
       ? parsed.naturalPhrases.filter(
@@ -278,7 +295,7 @@ export async function testGeminiConnection(
   apiKey: string,
   model: string,
 ): Promise<string> {
-  const reply = await callGemini(apiKey, model, {
+  return callGemini(apiKey, model, {
     contents: [
       {
         role: 'user',
@@ -290,5 +307,4 @@ export async function testGeminiConnection(
       maxOutputTokens: 16,
     },
   });
-  return reply;
 }
