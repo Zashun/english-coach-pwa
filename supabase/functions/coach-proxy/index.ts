@@ -196,7 +196,7 @@ Deno.serve(async (req: Request) => {
   }
 
   const origin = req.headers.get('origin');
-  if (origin && !ALLOWED_ORIGINS.has(origin)) {
+  if (!origin || !ALLOWED_ORIGINS.has(origin)) {
     return jsonResponse({ error: 'Origin not allowed' }, 403, req);
   }
 

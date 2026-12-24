@@ -114,6 +114,7 @@
 - `english_coach_v1_bonus_xp`: kumulierte Bonus-XP (Nachsprech-Training)
 - `english_coach_v1_sync_code`: aktueller Sync-Code (z. B. `COACH-4829-SUN`)
 - `english_coach_v1_tour`: `{ homeDone: boolean, chatDone: boolean }`
+- `english_coach_v1_privacy_ack`: `boolean` (einmaliger Datenschutz-Hinweis beim ersten Szenario)
 
 ### Browser `Cache Storage`
 - `english-coach-tts-v1`: Persistente WAV-Audiodateien (max. 140 Einträge, Schlüssel über deterministischen Text-Hash).
@@ -130,17 +131,19 @@
 - TypeScript strict (`tsc --noEmit`) und Vite-PWA-Build laufen mit **0 Fehlern**.
 - Alle Datenflüsse (Voice/Text-Chat → Feedback → XP/Level/CEFR → Celebration → Supabase Auto-Sync) greifen sauber ineinander.
 
-### 4.2 Gefundene kleinere Edge-Cases / Verbesserungspotenziale
-1. **Häufiger Auto-Sync während aktiver Chats (`src/App.tsx`):** `ChatView` erhöht alle 5 Sek. `dailyUsage.voiceSecondsToday`/`textSecondsToday`, was über `USAGE_CHANGED_EVENT` den Debounce-Push (`1,6s`) auslöst und während aktiver Gespräche alle ~6–7 Sek. nach Supabase synct. Funktional unproblematisch (500.000 Calls/Monat frei), aber akkuschonender wäre ein längerer Sync-Intervall für reine Zeit-Ticks (z. B. erst bei Nachricht/Gesprächsende).
-2. **„Gesprächsverlauf leeren“ in den Einstellungen (`src/App.tsx`):** Löscht `sessions`, belässt aber `xpPenaltyTotal` unverändert. Wer den Verlauf komplett löscht und neu startet, behielte sonst den alten Abzug im Hintergrund – bei einem echten Reset sollte `xpPenaltyTotal` mit zurückgesetzt werden.
-3. **Sync-Code-Wechsel bei bereits vorhandenen lokalen Daten:** `pullAndMerge` führt lokale und Cloud-Daten zusammen (kein Datenverlust). Wenn man bewusst ein *leeres* zweites Konto laden möchte, würden lokale Altdaten mit hineingemergt.
+### 4.2 Behobene Audit-Punkte & verbleibende Hinweise
+- ✅ **Auto-Sync-Intervall optimiert (`src/App.tsx`):** `dailyUsage`-Timer-Ticks alle 5 Sek. lösen keinen eigenen Cloud-Push mehr aus; die Tageszeit wird stattdessen beim Senden von Nachrichten, Feedback und beim Zurückkehren auf die Startseite mitgesichert.
+- ✅ **Sauberer Verlaufs-Reset (`src/App.tsx`):** „Gesprächsverlauf leeren“ setzt jetzt auch `xpPenaltyTotal` sauber auf `0` zurück.
+- ✅ **Strikter `Origin`-Check bei `POST` (`coach-proxy`):** `POST`-Anfragen ohne oder mit fremdem `Origin`-Header werden mit `403` abgewiesen (`GET` bleibt für `keepalive.yml` offen).
+- ✅ **Einmaliger Datenschutz-Hinweis (`src/App.tsx`):** Vor dem allerersten Szenario erscheint ein freundlicher Hinweis, keine sensiblen persönlichen Daten (Adresse, Passwörter, Bank-/Ausweisdaten) einzusprechen.
+- ℹ️ **Hinweis zum Sync-Code-Wechsel:** `pullAndMerge` führt lokale und Cloud-Daten bewusst verlustfrei zusammen.
 
 ### 4.3 Datenschutz & Sicherheit
 - **API-Keys:** 0 API-Keys im GitHub-Repository oder im ausgelieferten JS-Bundle; liegen ausschließlich als Supabase Edge Function Secrets (`GEMINI_API_KEY`, `GROQ_API_KEY`).
   - *Empfehlung:* Da beide Keys anfangs einmal im Chat geteilt wurden, bei Gelegenheit in Google AI Studio & Groq Console neu generieren und in Supabase aktualisieren.
 - **Datenbank-Zugriff:** `public.coach_profiles` ist per RLS + `REVOKE ALL` komplett gegen direkten Zugriff aus dem Browser gesperrt; Sync-Codes werden ausschließlich als SHA-256-Hash gespeichert.
-- **CORS / Origin-Prüfung (`coach-proxy`):** Blockiert fremde Browser-Origins mit `403`. *Hinweis:* `POST`-Anfragen ohne `Origin`-Header (z. B. direkte `curl`-Skripte) werden aktuell noch durchgelassen – für `POST` könnte man künftig einen gültigen `Origin`-Header strikt verlangen (während `GET` für `keepalive.yml` offen bleibt).
-- **Sync-Code-Stärke:** `COACH-XXXX-WORD` bietet ~216.000 Kombinationen – perfekt merkbar für den Familiengebrauch, aber nicht als Hochsicherheits-Passwort gedacht (daher keine sensiblen Daten wie Adressen, Passwörter oder Gesundheitsakten einsprechen).
+- **CORS / Origin-Prüfung (`coach-proxy`):** Blockiert bei `POST` alle fehlenden oder fremden `Origin`-Header mit `403`.
+- **Sync-Code-Stärke:** `COACH-XXXX-WORD` bietet ~216.000 Kombinationen – perfekt merkbar für den Familiengebrauch, aber nicht als Hochsicherheits-Passwort gedacht.
 - **Drittanbieter-Verarbeitung:** Sprach-/Texteingaben gehen zur Verarbeitung an Groq (Whisper/Orpheus/Llama), Google (Gemini) und optional beim Übersetzen an MyMemory (falls kein lokaler Browser-Translator vorhanden ist).
 
 ---
@@ -160,4 +163,5 @@
 | 9 | `eb07bac` | 24.12.2026 | **5 Lern-Features & Profi-Szenarien:** „Wie sage ich…?“ (`?` Formulierungshilfe, −5 XP), 3 Gesprächsziele pro Szenario inkl. automatischer Gemini-Prüfung & bis zu +15 Bonus-XP, `PhraseSprintModal.tsx` (Nachsprech-Training in der Merkliste mit +10 XP & Bonus-XP-Sync), entspanntes 3×-Wochenziel, `dailyPhrases.ts` (30 Alltags-Phrasen des Tages) sowie 5 echt freischaltbare Profi-Szenarien (Level 3–8, bis C1–C2). |
 | 10 | `8c78a64` | 24.12.2026 | **Interaktives 2-teiliges Spotlight-Tutorial:** `SpotlightTour.tsx` mit dynamischem Cutout-Highlight, 6 Schritten auf der Startseite und 4 Schritten im ersten Gespräch (pausiert Begrüßungs-TTS bis Abschluss), jederzeit überspringbar & über die Einstellungen neu startbar. |
 | 11 | `396a62a` | 24.12.2026 | **XP-Fluganimation, pulsierender Balken & Level-Up-Feier:** `XpCelebrationOverlay.tsx` + CSS-Keyframes (`xp-fly`, `bar-impact`, `confetti-fall`, `pop-in`), fliegende `+XX XP`-Chips in den Level-Balken mit Aufprall-Puls, Konfetti-Glückwunsch-Modal und Spotlight-Hinweis auf neu freigeschaltete Profi-Szenarien. |
-| 12 | *aktuell* | 24.12.2026 | **App-Analyse & `Dokumentation.md`:** Vollständiger Funktions-, Edge-Case- und Sicherheits-Audit sowie Erstellung dieser zentralen Projekt-Dokumentation. |
+| 12 | `e4f939e` | 24.12.2026 | **App-Analyse & `Dokumentation.md`:** Vollständiger Funktions-, Edge-Case- und Sicherheits-Audit sowie Erstellung dieser zentralen Projekt-Dokumentation. |
+| 13 | *aktuell* | 24.12.2026 | **Audit-Fixes & Datenschutz-Popup:** Auto-Sync von 5s-Timer entkoppelt (spart Akku/Calls), `xpPenaltyTotal` beim Verlauf-Leeren mit zurückgesetzt, strikter `Origin`-Check für `POST` in `coach-proxy` (`403` ohne gültigen Origin) sowie einmaliges Datenschutz-Popup beim ersten Szenario („keine sensiblen persönlichen Daten nennen“). |

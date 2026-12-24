@@ -15,6 +15,7 @@ const CUSTOM_SCENARIOS_KEY = 'english_coach_v1_custom_scenarios';
 const XP_PENALTY_KEY = 'english_coach_v1_xp_penalty';
 const BONUS_XP_KEY = 'english_coach_v1_bonus_xp';
 const TOUR_KEY = 'english_coach_v1_tour';
+const PRIVACY_ACK_KEY = 'english_coach_v1_privacy_ack';
 
 export interface TourState {
   homeDone: boolean;
@@ -283,4 +284,13 @@ export function resetAllTours(): TourState {
   const next: TourState = { homeDone: false, chatDone: false };
   writeJson(TOUR_KEY, next);
   return next;
+}
+
+export function loadPrivacyAck(): boolean {
+  return readJson<boolean>(PRIVACY_ACK_KEY, false) === true;
+}
+
+export function markPrivacyAckDone(): boolean {
+  writeJson(PRIVACY_ACK_KEY, true);
+  return true;
 }

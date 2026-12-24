@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Bookmark, MessageCircle, Settings } from 'lucide-react';
+import { Bookmark, MessageCircle, Settings, ShieldAlert } from 'lucide-react';
 import { findScenarioById, UNLOCKABLE_SCENARIOS } from './data/scenarios';
 import { useTheme } from './hooks/useTheme';
 import { generateFeedback } from './services/gemini';
@@ -11,10 +11,12 @@ import {
   loadBonusXp,
   loadCustomScenarios,
   loadPhrases,
+  loadPrivacyAck,
   loadSessions,
   loadSettings,
   loadTourState,
   loadXpPenalty,
+  markPrivacyAckDone,
   markTourDone,
   removeCustomScenario,
   removePhrase,
@@ -174,6 +176,9 @@ export function App() {
   const [xpPenaltyTotal, setXpPenaltyTotal] = useState<number>(loadXpPenalty);
   const [bonusXpTotal, setBonusXpTotal] = useState<number>(loadBonusXp);
   const [tourState, setTourState] = useState<TourState>(loadTourState);
+  const [privacyAck, setPrivacyAck] = useState<boolean>(loadPrivacyAck);
+  const [pendingScenarioAfterPrivacy, setPendingScenarioAfterPrivacy] =
+    useState<Scenario | null>(null);
 
   const [pendingCelebration, setPendingCelebration] =
     useState<XpCelebrationData | null>(null);
@@ -383,6 +388,7 @@ export function App() {
   }, [pullAndMerge, syncCode]);
 
   // Debounced auto-push whenever progress or preferences change
+  // (dailyUsage is piggybacked onto these pushes + handleGoHome to avoid pushing every 5s timer tick)
   useEffect(() => {
     if (!isProxyConfigured() || !initialPullDoneRef.current) return;
     if (pushTimerRef.current !== null) {
@@ -401,7 +407,6 @@ export function App() {
     sessions,
     phrases,
     customScenarios,
-    dailyUsage,
     settings,
     xpPenaltyTotal,
     bonusXpTotal,
@@ -520,7 +525,7 @@ export function App() {
     });
   }, []);
 
-  const handleStartScenario = useCallback(
+  const startScenarioNow = useCallback(
     (scenario: Scenario) => {
       const fresh = createSession(scenario, practiceMode);
       setActiveSession(fresh);
@@ -529,6 +534,17 @@ export function App() {
       setMode('chat');
     },
     [practiceMode],
+  );
+
+  const handleStartScenario = useCallback(
+    (scenario: Scenario) => {
+      if (!privacyAck) {
+        setPendingScenarioAfterPrivacy(scenario);
+        return;
+      }
+      startScenarioNow(scenario);
+    },
+    [privacyAck, startScenarioNow],
   );
 
   const handleChangeSessionMode = useCallback((nextMode: PracticeMode) => {
@@ -656,7 +672,10 @@ export function App() {
     setTab('home');
     setFeedbackError(null);
     setFeedbackLoading(false);
-  }, []);
+    if (isProxyConfigured() && initialPullDoneRef.current) {
+      void performPush();
+    }
+  }, [performPush]);
 
   const handleOpenSettingsFromChat = useCallback(() => {
     setMode('tabs');
@@ -780,7 +799,12 @@ export function App() {
             }}
             onUpdateSettings={handleUpdateSettings}
             onChangeTheme={setPreference}
-            onClearHistory={() => setSessions(clearAllSessions())}
+            onClearHistory={() => {
+              setSessions(clearAllSessions());
+              const resetPenalty = saveXpPenalty(0);
+              setXpPenaltyTotal(resetPenalty);
+              latestStateRef.current.xpPenaltyTotal = resetPenalty;
+            }}
           />
         )}
       </main>
@@ -795,6 +819,62 @@ export function App() {
             setEditingScenario(null);
           }}
         />
+      )}
+
+      {pendingScenarioAfterPrivacy && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="privacy-notice-title"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/60 p-4 backdrop-blur-xs sm:items-center"
+        >
+          <div className="flex w-full max-w-sm flex-col gap-4 rounded-3xl border border-line bg-card p-5 shadow-2xl">
+            <div className="flex items-start gap-3">
+              <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-brand-soft text-brand">
+                <ShieldAlert className="h-5 w-5" aria-hidden="true" />
+              </span>
+              <div className="flex flex-col gap-1">
+                <h2
+                  id="privacy-notice-title"
+                  className="text-base font-bold text-ink"
+                >
+                  Kurzer Datenschutz-Hinweis
+                </h2>
+                <p className="text-sm leading-relaxed text-ink-muted">
+                  Deine Übungsgespräche werden zur Sprachverarbeitung kurz an
+                  KI-Dienste (Google &amp; Groq) gesendet. Bitte nenne dabei{' '}
+                  <strong className="text-ink">
+                    keine sensiblen persönlichen Daten
+                  </strong>{' '}
+                  (z. B. echte Adresse, Passwörter, Bank- oder Ausweisdaten) –
+                  erfinde für Rollenspiele einfach Fantasie-Angaben!
+                </p>
+              </div>
+            </div>
+
+            <div className="flex gap-2.5">
+              <button
+                type="button"
+                onClick={() => setPendingScenarioAfterPrivacy(null)}
+                className="flex h-11 flex-1 items-center justify-center rounded-xl border border-line bg-subtle text-xs font-semibold text-ink transition active:scale-95"
+              >
+                Abbrechen
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const chosen = pendingScenarioAfterPrivacy;
+                  setPrivacyAck(markPrivacyAckDone());
+                  setPendingScenarioAfterPrivacy(null);
+                  startScenarioNow(chosen);
+                }}
+                className="flex h-11 flex-1 items-center justify-center rounded-xl bg-brand text-xs font-semibold text-brand-ink transition hover:bg-brand-hover active:scale-95"
+              >
+                Verstanden – los geht’s!
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {tab === 'home' && !tourState.homeDone && !scenarioModalOpen && (
