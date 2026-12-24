@@ -205,6 +205,22 @@ export function upsertCustomScenario(scenario: Scenario): Scenario[] {
   return next;
 }
 
+export function replacePhrases(list: SavedPhrase[]): SavedPhrase[] {
+  persistPhrases(list);
+  return list;
+}
+
+export function replaceSessions(list: SessionRecord[]): SessionRecord[] {
+  const trimmed = list.slice(0, 60);
+  persistSessions(trimmed);
+  return trimmed;
+}
+
+export function replaceCustomScenarios(list: Scenario[]): Scenario[] {
+  persistCustomScenarios(list);
+  return list;
+}
+
 export function removeCustomScenario(id: string): Scenario[] {
   const next = loadCustomScenarios().filter((s) => s.id !== id);
   persistCustomScenarios(next);

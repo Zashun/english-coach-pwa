@@ -1,14 +1,19 @@
 import { useState } from 'react';
 import {
   AlertCircle,
+  Check,
   CheckCircle2,
+  Cloud,
+  Copy,
   ExternalLink,
   Eye,
   EyeOff,
   Info,
+  Link2,
   Loader2,
   Monitor,
   Moon,
+  RefreshCw,
   ShieldCheck,
   Sparkles,
   Sun,
@@ -27,6 +32,12 @@ import type {
 import { GEMINI_MODELS, testGeminiConnection } from '../services/gemini';
 import { isProxyConfigured } from '../services/proxy';
 import {
+  buildSyncShareUrl,
+  isValidSyncCode,
+  normalizeSyncCode,
+  type SyncStatus,
+} from '../services/sync';
+import {
   buildSpeakOptions,
   GEMINI_VOICES,
   GROQ_VOICES,
@@ -40,6 +51,11 @@ interface SettingsViewProps {
   themePreference: ThemePreference;
   systemScheme: 'light' | 'dark';
   sessionCount: number;
+  syncCode: string;
+  syncStatus: SyncStatus;
+  lastSyncedAt: number | null;
+  onSyncNow: () => Promise<void>;
+  onConnectSyncCode: (code: string) => Promise<{ found: boolean }>;
   onUpdateSettings: (partial: Partial<AppSettings>) => void;
   onChangeTheme: (pref: ThemePreference) => void;
   onClearHistory: () => void;
@@ -50,6 +66,11 @@ export function SettingsView({
   themePreference,
   systemScheme,
   sessionCount,
+  syncCode,
+  syncStatus,
+  lastSyncedAt,
+  onSyncNow,
+  onConnectSyncCode,
   onUpdateSettings,
   onChangeTheme,
   onClearHistory,
@@ -65,6 +86,69 @@ export function SettingsView({
   const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
+
+  const [copiedCode, setCopiedCode] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
+  const [connectInput, setConnectInput] = useState('');
+  const [connecting, setConnecting] = useState(false);
+  const [connectMessage, setConnectMessage] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
+
+  const handleCopyCode = () => {
+    void navigator.clipboard?.writeText(syncCode);
+    setCopiedCode(true);
+    window.setTimeout(() => setCopiedCode(false), 2000);
+  };
+
+  const handleCopyShareLink = () => {
+    const shareUrl = buildSyncShareUrl(syncCode);
+    void navigator.clipboard?.writeText(shareUrl);
+    setCopiedLink(true);
+    window.setTimeout(() => setCopiedLink(false), 2200);
+  };
+
+  const handleConnectSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = normalizeSyncCode(connectInput);
+    if (!isValidSyncCode(clean)) {
+      setConnectMessage({
+        ok: false,
+        text: 'Bitte einen gültigen Code eingeben (mind. 6 Zeichen, z. B. COACH-4829-SUN).',
+      });
+      return;
+    }
+    setConnecting(true);
+    setConnectMessage(null);
+    try {
+      const { found } = await onConnectSyncCode(clean);
+      setConnectInput('');
+      setConnectMessage({
+        ok: true,
+        text: found
+          ? 'Verbunden! Dein gespeicherter Lernstand wurde geladen.'
+          : 'Neuer Sync-Code gesetzt und aktueller Stand in der Cloud gesichert.',
+      });
+    } catch (err) {
+      setConnectMessage({
+        ok: false,
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Verbindung mit dem Sync-Code fehlgeschlagen.',
+      });
+    } finally {
+      setConnecting(false);
+    }
+  };
+
+  const lastSyncLabel = lastSyncedAt
+    ? new Intl.DateTimeFormat('de-DE', {
+        hour: '2-digit',
+        minute: '2-digit',
+      }).format(new Date(lastSyncedAt))
+    : null;
 
   const proxyActive = isProxyConfigured();
   const { voices, isSupported: ttsSupported } = useVoices(settings.preferredAccent);
@@ -165,9 +249,138 @@ export function SettingsView({
           Einstellungen
         </h1>
         <p className="text-sm text-ink-muted">
-          Wähle deine Lieblingsstimme und verwalte lokale Einstellungen.
+          Wähle deine Lieblingsstimme, sichere deinen Lernstand oder verbinde ein zweites Gerät.
         </p>
       </header>
+
+      {/* Cloud Sync & Sync Code (Account-free) */}
+      <section className="flex flex-col gap-4 rounded-2xl border border-line bg-card p-4 shadow-xs">
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <Cloud
+              className="mt-0.5 h-5 w-5 shrink-0 text-brand"
+              aria-hidden="true"
+            />
+            <div>
+              <h2 className="text-base font-semibold text-ink">
+                Cloud-Sicherung (ohne Account)
+              </h2>
+              <p className="text-xs leading-relaxed text-ink-muted">
+                Level, Note, Merkliste und eigene Szenarien werden automatisch gesichert. Mit diesem Code holst du alles auf jedes Gerät zurück.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-col gap-2.5 rounded-xl border border-brand/25 bg-brand-soft/60 p-3.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-ink-muted">
+              Dein aktueller Sync-Code
+            </span>
+            <span className="text-[11px] font-semibold text-brand">
+              {syncStatus === 'syncing'
+                ? 'Synchronisiert...'
+                : lastSyncLabel
+                  ? `Gesichert ${lastSyncLabel}`
+                  : proxyActive
+                    ? 'Aktiv'
+                    : 'Lokal'}
+            </span>
+          </div>
+
+          <p className="select-all font-mono text-xl font-bold tracking-wider text-ink">
+            {syncCode}
+          </p>
+
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={handleCopyCode}
+              className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-brand px-3.5 text-xs font-semibold text-brand-ink transition hover:bg-brand-hover active:scale-95"
+            >
+              {copiedCode ? (
+                <Check className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              <span>{copiedCode ? 'Code kopiert' : 'Code kopieren'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleCopyShareLink}
+              className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-line bg-card px-3.5 text-xs font-semibold text-ink transition hover:border-brand/50 active:scale-95"
+            >
+              {copiedLink ? (
+                <Check className="h-3.5 w-3.5 text-brand" aria-hidden="true" />
+              ) : (
+                <Link2 className="h-3.5 w-3.5 text-brand" aria-hidden="true" />
+              )}
+              <span>
+                {copiedLink ? 'Link kopiert' : 'Geräte-Link kopieren'}
+              </span>
+            </button>
+
+            {proxyActive && (
+              <button
+                type="button"
+                onClick={() => void onSyncNow()}
+                disabled={syncStatus === 'syncing'}
+                className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-line bg-card px-3 text-xs font-semibold text-ink transition active:scale-95 disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 text-brand ${
+                    syncStatus === 'syncing' ? 'animate-spin' : ''
+                  }`}
+                  aria-hidden="true"
+                />
+                <span>Sync</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        <form onSubmit={handleConnectSubmit} className="flex flex-col gap-2">
+          <label
+            htmlFor="connect-sync-code"
+            className="text-xs font-semibold text-ink"
+          >
+            Bestehenden Sync-Code eingeben (z. B. auf neuem Handy)
+          </label>
+          <div className="flex items-center gap-2">
+            <input
+              id="connect-sync-code"
+              type="text"
+              value={connectInput}
+              onChange={(e) => setConnectInput(e.target.value.toUpperCase())}
+              placeholder="z. B. COACH-4829-SUN"
+              autoComplete="off"
+              spellCheck={false}
+              className="h-11 min-w-0 flex-1 rounded-xl border border-line bg-surface px-3.5 font-mono text-sm uppercase text-ink placeholder:font-sans placeholder:normal-case placeholder:text-ink-muted focus:border-brand focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={!connectInput.trim() || connecting || !proxyActive}
+              className="inline-flex h-11 shrink-0 items-center gap-1.5 rounded-xl bg-brand-soft px-4 text-xs font-semibold text-brand transition hover:opacity-90 disabled:opacity-45"
+            >
+              {connecting && (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              )}
+              <span>Laden</span>
+            </button>
+          </div>
+          {connectMessage && (
+            <p
+              role="status"
+              className={`text-xs font-medium ${
+                connectMessage.ok ? 'text-success' : 'text-danger'
+              }`}
+            >
+              {connectMessage.text}
+            </p>
+          )}
+        </form>
+      </section>
 
       {/* Voice & KI TTS */}
       <section className="flex flex-col gap-4 rounded-2xl border border-line bg-card p-4 shadow-xs">

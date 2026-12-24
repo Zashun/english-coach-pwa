@@ -71,6 +71,18 @@ function isRetryableStatus(status: number): boolean {
   );
 }
 
+async function hashSyncCode(raw: string): Promise<string | null> {
+  const normalized = raw.trim().toUpperCase().replace(/\s+/g, '');
+  if (normalized.length < 6 || normalized.length > 48) return null;
+  if (!/^[A-Z0-9-]+$/.test(normalized)) return null;
+
+  const data = new TextEncoder().encode(`english-coach-v1:${normalized}`);
+  const digest = await crypto.subtle.digest('SHA-256', data);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
 interface GeminiPayload {
   system_instruction?: { parts?: Array<{ text?: string }> };
   contents?: Array<{
@@ -84,10 +96,6 @@ interface GeminiPayload {
   };
 }
 
-/**
- * Fallback to Groq Llama 3.3 70B when all Google Gemini models hit 429/503.
- * Returns a Gemini-compatible response envelope so the frontend works seamlessly.
- */
 async function fallbackChatWithGroq(
   groqKey: string,
   payload: GeminiPayload,
@@ -106,7 +114,9 @@ async function fallbackChatWithGroq(
   if (sysText) {
     messages.push({
       role: 'system',
-      content: wantsJson ? `${sysText}\n\nRespond strictly with valid JSON.` : sysText,
+      content: wantsJson
+        ? `${sysText}\n\nRespond strictly with valid JSON.`
+        : sysText,
     });
   } else if (wantsJson) {
     messages.push({
@@ -174,7 +184,11 @@ Deno.serve(async (req: Request) => {
   }
 
   if (req.method === 'GET') {
-    return jsonResponse({ ok: true, service: 'english-coach-proxy', v: 2 }, 200, req);
+    return jsonResponse(
+      { ok: true, service: 'english-coach-proxy', v: 3 },
+      200,
+      req,
+    );
   }
 
   if (req.method !== 'POST') {
@@ -188,6 +202,8 @@ Deno.serve(async (req: Request) => {
 
   const geminiKey = Deno.env.get('GEMINI_API_KEY') ?? '';
   const groqKey = Deno.env.get('GROQ_API_KEY') ?? '';
+  const supabaseUrl = Deno.env.get('SUPABASE_URL') ?? '';
+  const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
   const contentType = req.headers.get('content-type') ?? '';
 
   // Multipart form upload -> Groq Whisper STT
@@ -236,6 +252,97 @@ Deno.serve(async (req: Request) => {
   }
 
   const action = body.action;
+
+  // --- Account-free Cloud Sync (stored in public.coach_profiles via service_role) ---
+  if (action === 'sync-pull' || action === 'sync-push') {
+    if (!supabaseUrl || !serviceRoleKey) {
+      return jsonResponse({ error: 'Sync storage not configured' }, 500, req);
+    }
+
+    const rawCode = typeof body.syncCode === 'string' ? body.syncCode : '';
+    const profileHash = await hashSyncCode(rawCode);
+    if (!profileHash) {
+      return jsonResponse(
+        { error: 'Ungültiger Sync-Code (mind. 6 Zeichen, A–Z, 0–9, Bindestrich).' },
+        400,
+        req,
+      );
+    }
+
+    const dbHeaders: HeadersInit = {
+      apikey: serviceRoleKey,
+      Authorization: `Bearer ${serviceRoleKey}`,
+      'Content-Type': 'application/json',
+    };
+
+    if (action === 'sync-pull') {
+      const resp = await fetch(
+        `${supabaseUrl}/rest/v1/coach_profiles?profile_hash=eq.${profileHash}&select=payload,updated_at`,
+        { method: 'GET', headers: dbHeaders },
+      );
+
+      if (!resp.ok) {
+        return jsonResponse(
+          { error: 'Cloud-Stand konnte nicht geladen werden.' },
+          resp.status,
+          req,
+        );
+      }
+
+      const rows = (await resp.json()) as Array<{
+        payload?: unknown;
+        updated_at?: string;
+      }>;
+      if (!rows.length) {
+        return jsonResponse({ found: false, payload: null }, 200, req);
+      }
+      return jsonResponse(
+        {
+          found: true,
+          payload: rows[0].payload ?? {},
+          updatedAt: rows[0].updated_at ?? null,
+        },
+        200,
+        req,
+      );
+    }
+
+    // sync-push
+    const payload = body.payload;
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      return jsonResponse({ error: 'Invalid sync payload' }, 400, req);
+    }
+    const serialized = JSON.stringify(payload);
+    if (serialized.length > 400_000) {
+      return jsonResponse({ error: 'Sync payload too large' }, 413, req);
+    }
+
+    const updatedAt = new Date().toISOString();
+    const resp = await fetch(`${supabaseUrl}/rest/v1/coach_profiles`, {
+      method: 'POST',
+      headers: {
+        ...dbHeaders,
+        Prefer: 'resolution=merge-duplicates,return=minimal',
+      },
+      body: JSON.stringify([
+        {
+          profile_hash: profileHash,
+          payload,
+          updated_at: updatedAt,
+        },
+      ]),
+    });
+
+    if (!resp.ok) {
+      return jsonResponse(
+        { error: 'Cloud-Stand konnte nicht gespeichert werden.' },
+        resp.status,
+        req,
+      );
+    }
+
+    return jsonResponse({ ok: true, updatedAt }, 200, req);
+  }
 
   if (action === 'gemini') {
     if (!geminiKey && !groqKey) {
@@ -286,7 +393,6 @@ Deno.serve(async (req: Request) => {
       }
     }
 
-    // Third-tier fallback: Groq Llama 3.3 70B when Google Gemini is temporarily exhausted
     if (groqKey && isRetryableStatus(lastStatus)) {
       const groqRes = await fallbackChatWithGroq(groqKey, payload);
       if (groqRes.ok) {

@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Bookmark, MessageCircle, Settings } from 'lucide-react';
 import { findScenarioById } from './data/scenarios';
 import { useTheme } from './hooks/useTheme';
 import { generateFeedback } from './services/gemini';
 import { computeProgressStats } from './services/progress';
+import { isProxyConfigured } from './services/proxy';
 import {
   addPhrase,
   clearAllSessions,
@@ -14,15 +15,31 @@ import {
   removeCustomScenario,
   removePhrase,
   removeSession,
+  replaceCustomScenarios,
+  replacePhrases,
+  replaceSessions,
   saveSettings,
   togglePhraseMastered,
   upsertCustomScenario,
   upsertSession,
 } from './services/storage';
 import {
+  initOrLoadSyncCode,
+  mergeCustomScenarios,
+  mergeDailyUsage,
+  mergePhrases,
+  mergeSessions,
+  pullCloudProfile,
+  pushCloudProfile,
+  saveSyncCode,
+  type CloudSyncPayload,
+  type SyncStatus,
+} from './services/sync';
+import {
   addPracticeSeconds,
   computeUsageSummary,
   loadDailyUsage,
+  replaceDailyUsage,
   USAGE_CHANGED_EVENT,
 } from './services/usage';
 import type {
@@ -67,6 +84,31 @@ function createSession(
   };
 }
 
+function buildPayload(
+  sessions: SessionRecord[],
+  phrases: SavedPhrase[],
+  customScenarios: Scenario[],
+  dailyUsage: DailyUsage,
+  settings: AppSettings,
+): CloudSyncPayload {
+  return {
+    version: 1,
+    sessions,
+    phrases,
+    customScenarios,
+    dailyUsage,
+    preferences: {
+      ttsProvider: settings.ttsProvider,
+      groqVoice: settings.groqVoice,
+      geminiVoice: settings.geminiVoice,
+      preferredAccent: settings.preferredAccent,
+      speechRate: settings.speechRate,
+      autoSpeak: settings.autoSpeak,
+      showTranscriptByDefault: settings.showTranscriptByDefault,
+    },
+  };
+}
+
 export function App() {
   const { preference, systemScheme, setPreference } = useTheme();
 
@@ -81,12 +123,39 @@ export function App() {
     useState<Scenario[]>(loadCustomScenarios);
   const [dailyUsage, setDailyUsage] = useState<DailyUsage>(loadDailyUsage);
 
+  const [syncCode, setSyncCode] = useState<string>(
+    () => initOrLoadSyncCode().code,
+  );
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>(
+    isProxyConfigured() ? 'idle' : 'offline',
+  );
+  const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
+
   const [activeSession, setActiveSession] = useState<SessionRecord | null>(null);
   const [feedbackLoading, setFeedbackLoading] = useState(false);
   const [feedbackError, setFeedbackError] = useState<string | null>(null);
 
   const [scenarioModalOpen, setScenarioModalOpen] = useState(false);
   const [editingScenario, setEditingScenario] = useState<Scenario | null>(null);
+
+  const initialPullDoneRef = useRef(false);
+  const pushTimerRef = useRef<number | null>(null);
+  const latestStateRef = useRef({
+    sessions,
+    phrases,
+    customScenarios,
+    dailyUsage,
+    settings,
+    syncCode,
+  });
+  latestStateRef.current = {
+    sessions,
+    phrases,
+    customScenarios,
+    dailyUsage,
+    settings,
+    syncCode,
+  };
 
   // Keep daily usage synced whenever TTS or session timers update it
   useEffect(() => {
@@ -98,6 +167,166 @@ export function App() {
       window.removeEventListener('storage', sync);
     };
   }, []);
+
+  const performPush = useCallback(async (overrideCode?: string) => {
+    if (!isProxyConfigured()) return;
+    const state = latestStateRef.current;
+    const targetCode = overrideCode ?? state.syncCode;
+    setSyncStatus('syncing');
+    try {
+      const payload = buildPayload(
+        state.sessions,
+        state.phrases,
+        state.customScenarios,
+        state.dailyUsage,
+        state.settings,
+      );
+      await pushCloudProfile(targetCode, payload);
+      setSyncStatus('synced');
+      setLastSyncedAt(Date.now());
+    } catch {
+      setSyncStatus('error');
+    }
+  }, []);
+
+  const pullAndMerge = useCallback(
+    async (targetCode: string, pushBackIfNeeded = true) => {
+      if (!isProxyConfigured()) return { found: false };
+      setSyncStatus('syncing');
+      try {
+        const res = await pullCloudProfile(targetCode);
+        const state = latestStateRef.current;
+
+        if (res.found && res.payload) {
+          const mergedSessions = Array.isArray(res.payload.sessions)
+            ? replaceSessions(mergeSessions(state.sessions, res.payload.sessions))
+            : state.sessions;
+          const mergedPhrases = Array.isArray(res.payload.phrases)
+            ? replacePhrases(mergePhrases(state.phrases, res.payload.phrases))
+            : state.phrases;
+          const mergedCustom = Array.isArray(res.payload.customScenarios)
+            ? replaceCustomScenarios(
+                mergeCustomScenarios(
+                  state.customScenarios,
+                  res.payload.customScenarios,
+                ),
+              )
+            : state.customScenarios;
+          const mergedUsage = res.payload.dailyUsage
+            ? replaceDailyUsage(
+                mergeDailyUsage(state.dailyUsage, res.payload.dailyUsage),
+              )
+            : state.dailyUsage;
+
+          let nextSettings = state.settings;
+          if (res.payload.preferences) {
+            nextSettings = {
+              ...state.settings,
+              ...res.payload.preferences,
+            };
+            saveSettings(nextSettings);
+          }
+
+          setSessions(mergedSessions);
+          setPhrases(mergedPhrases);
+          setCustomScenarios(mergedCustom);
+          setDailyUsage(mergedUsage);
+          setSettings(nextSettings);
+
+          latestStateRef.current = {
+            sessions: mergedSessions,
+            phrases: mergedPhrases,
+            customScenarios: mergedCustom,
+            dailyUsage: mergedUsage,
+            settings: nextSettings,
+            syncCode: targetCode,
+          };
+
+          if (pushBackIfNeeded) {
+            await pushCloudProfile(
+              targetCode,
+              buildPayload(
+                mergedSessions,
+                mergedPhrases,
+                mergedCustom,
+                mergedUsage,
+                nextSettings,
+              ),
+            );
+          }
+        } else if (pushBackIfNeeded) {
+          const hasLocalData =
+            state.sessions.length > 0 ||
+            state.phrases.length > 0 ||
+            state.customScenarios.length > 0;
+          if (hasLocalData) {
+            await pushCloudProfile(
+              targetCode,
+              buildPayload(
+                state.sessions,
+                state.phrases,
+                state.customScenarios,
+                state.dailyUsage,
+                state.settings,
+              ),
+            );
+          }
+        }
+
+        setSyncStatus('synced');
+        setLastSyncedAt(Date.now());
+        return { found: res.found };
+      } catch (err) {
+        setSyncStatus('error');
+        throw err;
+      }
+    },
+    [],
+  );
+
+  // Pull from Supabase once on app load
+  useEffect(() => {
+    if (!isProxyConfigured() || initialPullDoneRef.current) return;
+    initialPullDoneRef.current = true;
+    void pullAndMerge(syncCode, true).catch(() => {
+      // handled via syncStatus
+    });
+  }, [pullAndMerge, syncCode]);
+
+  // Debounced auto-push whenever progress or preferences change
+  useEffect(() => {
+    if (!isProxyConfigured() || !initialPullDoneRef.current) return;
+    if (pushTimerRef.current !== null) {
+      window.clearTimeout(pushTimerRef.current);
+    }
+    pushTimerRef.current = window.setTimeout(() => {
+      pushTimerRef.current = null;
+      void performPush();
+    }, 1600);
+    return () => {
+      if (pushTimerRef.current !== null) {
+        window.clearTimeout(pushTimerRef.current);
+      }
+    };
+  }, [sessions, phrases, customScenarios, dailyUsage, settings, performPush]);
+
+  const handleConnectSyncCode = useCallback(
+    async (newCode: string): Promise<{ found: boolean }> => {
+      const clean = saveSyncCode(newCode);
+      setSyncCode(clean);
+      latestStateRef.current.syncCode = clean;
+      return pullAndMerge(clean, true);
+    },
+    [pullAndMerge],
+  );
+
+  const handleSyncNow = useCallback(async () => {
+    try {
+      await pullAndMerge(latestStateRef.current.syncCode, true);
+    } catch {
+      // status already updated
+    }
+  }, [pullAndMerge]);
 
   const progress = useMemo(() => computeProgressStats(sessions), [sessions]);
   const usageSummary = useMemo(
@@ -306,6 +535,8 @@ export function App() {
             practiceMode={practiceMode}
             progress={progress}
             usage={usageSummary}
+            syncCode={syncCode}
+            syncStatus={syncStatus}
             onChangePracticeMode={setPracticeMode}
             onSelectScenario={handleStartScenario}
             onOpenCreateScenario={() => {
@@ -340,6 +571,11 @@ export function App() {
             themePreference={preference}
             systemScheme={systemScheme}
             sessionCount={sessions.length}
+            syncCode={syncCode}
+            syncStatus={syncStatus}
+            lastSyncedAt={lastSyncedAt}
+            onSyncNow={handleSyncNow}
+            onConnectSyncCode={handleConnectSyncCode}
             onUpdateSettings={handleUpdateSettings}
             onChangeTheme={setPreference}
             onClearHistory={() => setSessions(clearAllSessions())}

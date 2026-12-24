@@ -160,6 +160,11 @@ export function markTtsProviderExhausted(provider: 'groq' | 'gemini'): void {
   saveDailyUsage(usage);
 }
 
+export function replaceDailyUsage(usage: DailyUsage): DailyUsage {
+  saveDailyUsage(usage);
+  return usage;
+}
+
 export function addPracticeSeconds(
   mode: PracticeMode,
   seconds: number,

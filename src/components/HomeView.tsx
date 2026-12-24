@@ -4,9 +4,12 @@ import {
   Bookmark,
   Calendar,
   Car,
+  Check,
   ChevronRight,
   Clock,
+  Cloud,
   Coffee,
+  Copy,
   HeartPulse,
   Hotel,
   KeyRound,
@@ -26,6 +29,7 @@ import {
 } from 'lucide-react';
 import { SCENARIOS, UPCOMING_SCENARIOS } from '../data/scenarios';
 import { isProxyConfigured } from '../services/proxy';
+import type { SyncStatus } from '../services/sync';
 import type {
   PracticeMode,
   ProgressStats,
@@ -42,6 +46,8 @@ interface HomeViewProps {
   practiceMode: PracticeMode;
   progress: ProgressStats;
   usage: UsageSummary;
+  syncCode: string;
+  syncStatus: SyncStatus;
   onChangePracticeMode: (mode: PracticeMode) => void;
   onSelectScenario: (scenario: Scenario) => void;
   onOpenCreateScenario: () => void;
@@ -103,6 +109,8 @@ export function HomeView({
   practiceMode,
   progress,
   usage,
+  syncCode,
+  syncStatus,
   onChangePracticeMode,
   onSelectScenario,
   onOpenCreateScenario,
@@ -114,6 +122,13 @@ export function HomeView({
   const [selectedCategory, setSelectedCategory] = useState<
     'Alle' | ScenarioCategory
   >('Alle');
+  const [copiedCode, setCopiedCode] = useState(false);
+
+  const handleCopySyncCode = () => {
+    void navigator.clipboard?.writeText(syncCode);
+    setCopiedCode(true);
+    window.setTimeout(() => setCopiedCode(false), 2000);
+  };
 
   const proxyActive = isProxyConfigured();
   const isReady = hasGeminiKey || proxyActive;
@@ -254,6 +269,45 @@ export function HomeView({
               {progress.text.count === 1 ? 'Übung' : 'Übungen'}
             </span>
           </div>
+        </div>
+
+        {/* Always-visible Sync Code bar */}
+        <div className="flex items-center justify-between gap-2 rounded-xl border border-line/80 bg-surface px-3 py-2">
+          <div className="flex min-w-0 items-center gap-2">
+            <Cloud className="h-4 w-4 shrink-0 text-brand" aria-hidden="true" />
+            <div className="flex min-w-0 flex-col">
+              <span className="text-[10px] font-medium text-ink-muted">
+                Sync-Code ·{' '}
+                {syncStatus === 'syncing'
+                  ? 'sichert...'
+                  : syncStatus === 'synced'
+                    ? 'in Cloud gesichert'
+                    : syncStatus === 'error'
+                      ? 'lokal gespeichert'
+                      : 'bereit'}
+              </span>
+              <span className="truncate font-mono text-xs font-bold tracking-wide text-ink">
+                {syncCode}
+              </span>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={handleCopySyncCode}
+            className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg bg-brand-soft px-2.5 text-[11px] font-semibold text-brand transition active:scale-95"
+          >
+            {copiedCode ? (
+              <>
+                <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Kopiert</span>
+              </>
+            ) : (
+              <>
+                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Kopieren</span>
+              </>
+            )}
+          </button>
         </div>
       </section>
 
