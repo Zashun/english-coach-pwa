@@ -38,6 +38,7 @@ export interface SpeakOptions {
   accent: AccentOption;
   voiceUri?: string;
   rate: number;
+  bypassCooldown?: boolean;
   onLoading?: () => void;
   onStart?: () => void;
   onEnd?: () => void;
@@ -49,7 +50,7 @@ export function buildSpeakOptions(
   settings: AppSettings,
   callbacks: Pick<
     SpeakOptions,
-    'onLoading' | 'onStart' | 'onEnd' | 'onNotice' | 'onError'
+    'bypassCooldown' | 'onLoading' | 'onStart' | 'onEnd' | 'onNotice' | 'onError'
   > = {},
 ): SpeakOptions {
   return {
@@ -65,15 +66,212 @@ export function buildSpeakOptions(
   };
 }
 
+type QuotaScope = 'none' | 'minute' | 'day';
+
 class TtsProviderError extends Error {
-  readonly isQuota: boolean;
-  constructor(message: string, isQuota = false) {
+  readonly quotaScope: QuotaScope;
+  readonly retryAfterMs: number;
+
+  constructor(message: string, quotaScope: QuotaScope = 'none', retryAfterMs = 0) {
     super(message);
     this.name = 'TtsProviderError';
-    this.isQuota = isQuota;
+    this.quotaScope = quotaScope;
+    this.retryAfterMs = retryAfterMs;
+  }
+
+  get isQuota(): boolean {
+    return this.quotaScope !== 'none';
   }
 }
 
+// --- Circuit Breaker / Cooldown state persisted in localStorage ---
+const COOLDOWN_STORAGE_KEY = 'english_coach_v1_tts_cooldowns';
+const MINUTE_COOLDOWN_MS = 65_000; // 65s for RPM/TPM limits
+const DAY_COOLDOWN_MS = 60 * 60_000; // 60m for RPD/TPD daily limits
+
+interface CooldownEntry {
+  until: number;
+  scope: QuotaScope;
+  notified: boolean;
+}
+
+type CooldownMap = Partial<Record<'groq' | 'gemini', CooldownEntry>>;
+
+function loadCooldowns(): CooldownMap {
+  try {
+    const raw = localStorage.getItem(COOLDOWN_STORAGE_KEY);
+    if (!raw) return {};
+    return JSON.parse(raw) as CooldownMap;
+  } catch {
+    return {};
+  }
+}
+
+function saveCooldowns(map: CooldownMap): void {
+  try {
+    localStorage.setItem(COOLDOWN_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function getActiveCooldown(provider: 'groq' | 'gemini'): CooldownEntry | null {
+  const map = loadCooldowns();
+  const entry = map[provider];
+  if (!entry) return null;
+  if (Date.now() >= entry.until) {
+    delete map[provider];
+    saveCooldowns(map);
+    return null;
+  }
+  return entry;
+}
+
+function recordProviderCooldown(
+  provider: 'groq' | 'gemini',
+  err: TtsProviderError,
+): void {
+  if (!err.isQuota) return;
+  const duration =
+    err.retryAfterMs > 0
+      ? err.retryAfterMs
+      : err.quotaScope === 'day'
+        ? DAY_COOLDOWN_MS
+        : MINUTE_COOLDOWN_MS;
+  const map = loadCooldowns();
+  map[provider] = {
+    until: Date.now() + duration,
+    scope: err.quotaScope,
+    notified: true,
+  };
+  saveCooldowns(map);
+}
+
+export function clearProviderCooldown(provider?: 'groq' | 'gemini'): void {
+  if (!provider) {
+    saveCooldowns({});
+    return;
+  }
+  const map = loadCooldowns();
+  delete map[provider];
+  saveCooldowns(map);
+}
+
+// --- Persistent Disk Cache (Cache Storage API) + In-Memory Object URL Cache ---
+const DISK_CACHE_NAME = 'english-coach-tts-v1';
+const MAX_DISK_CACHE_CLIPS = 140;
+const MAX_MEM_CACHE_ENTRIES = 35;
+const memAudioCache = new Map<string, string[]>();
+
+function hashText(input: string): string {
+  // Fast deterministic 64-bit FNV-1a (works in both HTTPS and non-HTTPS LAN contexts)
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < input.length; i++) {
+    const c = input.charCodeAt(i);
+    h1 ^= c;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= c + (i & 0xff);
+    h2 = Math.imul(h2, 0x811c9dc5);
+  }
+  return `${(h1 >>> 0).toString(36)}-${(h2 >>> 0).toString(36)}-${input.length}`;
+}
+
+function makeDiskUrl(cacheKey: string, chunkIndex: number): string {
+  return `https://tts-cache.local/v1/${encodeURIComponent(cacheKey)}/chunk-${chunkIndex}.wav`;
+}
+
+function getMemCachedUrls(key: string): string[] | undefined {
+  const existing = memAudioCache.get(key);
+  if (!existing) return undefined;
+  memAudioCache.delete(key);
+  memAudioCache.set(key, existing);
+  return existing;
+}
+
+function setMemCachedUrls(key: string, urls: string[]): void {
+  const prev = memAudioCache.get(key);
+  if (prev) {
+    prev.forEach((u) => URL.revokeObjectURL(u));
+    memAudioCache.delete(key);
+  }
+  memAudioCache.set(key, urls);
+  while (memAudioCache.size > MAX_MEM_CACHE_ENTRIES) {
+    const oldestKey = memAudioCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    const oldUrls = memAudioCache.get(oldestKey);
+    oldUrls?.forEach((u) => URL.revokeObjectURL(u));
+    memAudioCache.delete(oldestKey);
+  }
+}
+
+async function loadCachedUrls(cacheKey: string): Promise<string[] | null> {
+  const inMem = getMemCachedUrls(cacheKey);
+  if (inMem && inMem.length > 0) return inMem;
+
+  if (typeof window === 'undefined' || !('caches' in window)) {
+    return null;
+  }
+
+  try {
+    const cache = await window.caches.open(DISK_CACHE_NAME);
+    const firstResp = await cache.match(makeDiskUrl(cacheKey, 0));
+    if (!firstResp) return null;
+
+    const countHeader = firstResp.headers.get('X-Chunk-Count');
+    const chunkCount = Math.max(1, parseInt(countHeader ?? '1', 10) || 1);
+
+    const blobs: Blob[] = [await firstResp.blob()];
+    for (let i = 1; i < chunkCount; i++) {
+      const partResp = await cache.match(makeDiskUrl(cacheKey, i));
+      if (!partResp) return null;
+      blobs.push(await partResp.blob());
+    }
+
+    const urls = blobs.map((b) => URL.createObjectURL(b));
+    setMemCachedUrls(cacheKey, urls);
+    return urls;
+  } catch {
+    return null;
+  }
+}
+
+async function saveBlobsToCache(cacheKey: string, blobs: Blob[]): Promise<string[]> {
+  const urls = blobs.map((b) => URL.createObjectURL(b));
+  setMemCachedUrls(cacheKey, urls);
+
+  if (typeof window !== 'undefined' && 'caches' in window && blobs.length > 0) {
+    void (async () => {
+      try {
+        const cache = await window.caches.open(DISK_CACHE_NAME);
+        for (let i = 0; i < blobs.length; i++) {
+          const headers = new Headers({
+            'Content-Type': blobs[i].type || 'audio/wav',
+            'X-Chunk-Count': String(blobs.length),
+          });
+          await cache.put(
+            makeDiskUrl(cacheKey, i),
+            new Response(blobs[i], { headers }),
+          );
+        }
+        // Keep persistent cache bounded so phone storage never bloats
+        const keys = await cache.keys();
+        if (keys.length > MAX_DISK_CACHE_CLIPS) {
+          const excess = keys.length - MAX_DISK_CACHE_CLIPS;
+          for (let i = 0; i < excess; i++) {
+            await cache.delete(keys[i]);
+          }
+        }
+      } catch {
+        // ignore quota/private-mode storage restrictions
+      }
+    })();
+  }
+
+  return urls;
+}
+
+// --- Browser Voice Helpers ---
 const QUALITY_PATTERNS: RegExp[] = [
   /natural/i,
   /neural/i,
@@ -162,7 +360,6 @@ let audioUnlocked = false;
 let activeSessionId = 0;
 let activeAbortController: AbortController | null = null;
 
-// Tiny silent WAV for unlocking playback inside a user gesture
 const SILENT_WAV_DATA_URL =
   'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
 
@@ -179,10 +376,6 @@ function getSharedAudio(): HTMLAudioElement | null {
   return sharedAudio;
 }
 
-/**
- * Call synchronously inside a click/tap handler before async fetches
- * so iOS Safari allows subsequent audio playback.
- */
 export function primeAudioPlayback(): void {
   if (audioUnlocked) return;
   const el = getSharedAudio();
@@ -209,38 +402,6 @@ export function primeAudioPlayback(): void {
   }
 }
 
-// In-memory LRU audio cache so "Nochmal anhören" replays instantly at 0 API cost
-const MAX_CACHE_ENTRIES = 30;
-const audioCache = new Map<string, string[]>();
-
-function getCachedUrls(key: string): string[] | undefined {
-  const existing = audioCache.get(key);
-  if (!existing) return undefined;
-  // Refresh LRU order
-  audioCache.delete(key);
-  audioCache.set(key, existing);
-  return existing;
-}
-
-function setCachedUrls(key: string, urls: string[]): void {
-  const prev = audioCache.get(key);
-  if (prev) {
-    prev.forEach((u) => URL.revokeObjectURL(u));
-    audioCache.delete(key);
-  }
-  audioCache.set(key, urls);
-  while (audioCache.size > MAX_CACHE_ENTRIES) {
-    const oldestKey = audioCache.keys().next().value;
-    if (oldestKey === undefined) break;
-    const oldUrls = audioCache.get(oldestKey);
-    oldUrls?.forEach((u) => URL.revokeObjectURL(u));
-    audioCache.delete(oldestKey);
-  }
-}
-
-/**
- * Split text into chunks strictly <= maxLen chars (Groq Orpheus limit is 200 chars).
- */
 function splitTextForGroq(text: string, maxLen = 185): string[] {
   const clean = text.replace(/\s+/g, ' ').trim();
   if (!clean) return [];
@@ -265,7 +426,6 @@ function splitTextForGroq(text: string, maxLen = 185): string[] {
       return;
     }
 
-    // Fallback: split oversized sentence by commas, then words
     const subParts = trimmed.split(/(?<=,)\s+/);
     for (const sub of subParts) {
       if (sub.length <= maxLen) {
@@ -319,8 +479,8 @@ function pcm16Base64ToWavBlob(base64: string, sampleRate: number): Blob {
   view.setUint32(4, 36 + pcmLen, true);
   writeStr(8, 'WAVE');
   writeStr(12, 'fmt ');
-  view.setUint32(16, 16, true); // PCM chunk size
-  view.setUint16(20, 1, true); // Audio format: PCM
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
   view.setUint16(22, numChannels, true);
   view.setUint32(24, sampleRate, true);
   view.setUint32(28, byteRate, true);
@@ -332,11 +492,35 @@ function pcm16Base64ToWavBlob(base64: string, sampleRate: number): Blob {
   return new Blob([header, pcm], { type: 'audio/wav' });
 }
 
-function isQuotaStatus(status: number, bodyText = ''): boolean {
-  if (status === 429) return true;
-  return /rate[_\s-]?limit|quota|limit exceeded|too many requests/i.test(
-    bodyText,
-  );
+function classifyQuotaError(
+  status: number,
+  bodyText: string,
+  retryAfterHeader: string | null,
+): { scope: QuotaScope; retryAfterMs: number } {
+  const isQuota =
+    status === 429 ||
+    /rate[_\s-]?limit|quota|limit exceeded|too many requests|resource_exhausted/i.test(
+      bodyText,
+    );
+  if (!isQuota) return { scope: 'none', retryAfterMs: 0 };
+
+  let retryAfterMs = 0;
+  if (retryAfterHeader) {
+    const secs = parseFloat(retryAfterHeader);
+    if (!Number.isNaN(secs) && secs > 0) {
+      retryAfterMs = Math.min(Math.ceil(secs * 1000), DAY_COOLDOWN_MS);
+    }
+  }
+
+  const isDaily =
+    /per[_\s-]?day|\btpd\b|\brpd\b|daily|day limit|tokens per day|requests per day/i.test(
+      bodyText,
+    ) || retryAfterMs > 180_000;
+
+  return {
+    scope: isDaily ? 'day' : 'minute',
+    retryAfterMs,
+  };
 }
 
 async function fetchGroqChunkBlob(
@@ -379,25 +563,27 @@ async function fetchGroqChunkBlob(
 
   if (!response.ok) {
     const errText = await response.text().catch(() => '');
+    const { scope, retryAfterMs } = classifyQuotaError(
+      response.status,
+      errText,
+      response.headers.get('retry-after'),
+    );
     throw new TtsProviderError(
       `Groq-Stimme Fehler (${response.status})`,
-      isQuotaStatus(response.status, errText),
+      scope,
+      retryAfterMs,
     );
   }
 
   return response.blob();
 }
 
-async function fetchGeminiAudioUrl(
+async function fetchGeminiAudioBlob(
   text: string,
   voice: GeminiVoiceId,
   geminiApiKey: string,
   signal: AbortSignal,
-): Promise<string> {
-  const cacheKey = `gemini:${voice}:${text}`;
-  const cached = getCachedUrls(cacheKey);
-  if (cached?.[0]) return cached[0];
-
+): Promise<Blob> {
   const useProxy = !geminiApiKey.trim() && isProxyConfigured();
   let response: Response;
 
@@ -437,9 +623,15 @@ async function fetchGeminiAudioUrl(
 
   if (!response.ok) {
     const errText = await response.text().catch(() => '');
+    const { scope, retryAfterMs } = classifyQuotaError(
+      response.status,
+      errText,
+      response.headers.get('retry-after'),
+    );
     throw new TtsProviderError(
       `Gemini-Stimme Fehler (${response.status})`,
-      isQuotaStatus(response.status, errText),
+      scope,
+      retryAfterMs,
     );
   }
 
@@ -465,19 +657,14 @@ async function fetchGeminiAudioUrl(
   const rateMatch = mime.match(/rate=(\d+)/i);
   const sampleRate = rateMatch ? parseInt(rateMatch[1], 10) : 24000;
 
-  let blob: Blob;
   if (/audio\/(wav|mpeg|mp3|ogg|webm|mp4)/i.test(mime)) {
     const bin = atob(part.data);
     const bytes = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    blob = new Blob([bytes], { type: mime });
-  } else {
-    blob = pcm16Base64ToWavBlob(part.data, sampleRate);
+    return new Blob([bytes], { type: mime });
   }
 
-  const objectUrl = URL.createObjectURL(blob);
-  setCachedUrls(cacheKey, [objectUrl]);
-  return objectUrl;
+  return pcm16Base64ToWavBlob(part.data, sampleRate);
 }
 
 function playSingleAudioUrl(
@@ -511,7 +698,9 @@ function playSingleAudioUrl(
 
     const handleError = () => {
       cleanup();
-      reject(new TtsProviderError('Audiodatei konnte nicht abgespielt werden.'));
+      reject(
+        new TtsProviderError('Audiodatei konnte nicht abgespielt werden.'),
+      );
     };
 
     const handlePlaying = () => {
@@ -549,9 +738,10 @@ async function playWithGroq(
   options: SpeakOptions,
   sessionId: number,
   signal: AbortSignal,
+  preloadedUrls?: string[] | null,
 ): Promise<void> {
-  const cacheKey = `groq:${options.groqVoice}:${text}`;
-  const cached = getCachedUrls(cacheKey);
+  const cacheKey = `groq-${options.groqVoice}-${hashText(text)}`;
+  const cached = preloadedUrls ?? (await loadCachedUrls(cacheKey));
   let hasStarted = false;
 
   const markPlaying = () => {
@@ -569,11 +759,10 @@ async function playWithGroq(
     return;
   }
 
+  options.onLoading?.();
   const chunks = splitTextForGroq(text, 185);
   if (chunks.length === 0) return;
 
-  // Fetch chunk 0 first (if it fails due to 429/terms/network, fallback fires cleanly before playback)
-  const createdUrls: string[] = [];
   const firstBlob = await fetchGroqChunkBlob(
     chunks[0],
     options.groqVoice,
@@ -581,39 +770,37 @@ async function playWithGroq(
     signal,
   );
   if (sessionId !== activeSessionId) return;
-  createdUrls.push(URL.createObjectURL(firstBlob));
+
+  const blobs: Blob[] = [firstBlob];
+  const tempFirstUrl = URL.createObjectURL(firstBlob);
 
   // Prefetch remaining chunks in parallel while playing chunk 0
-  const remainingPromises = chunks.slice(1).map((chunk) =>
-    fetchGroqChunkBlob(chunk, options.groqVoice, options.groqApiKey, signal)
-      .then((blob) => URL.createObjectURL(blob))
-      .catch((err) => {
-        throw err;
-      }),
+  const remainingBlobPromises = chunks.slice(1).map((chunk) =>
+    fetchGroqChunkBlob(chunk, options.groqVoice, options.groqApiKey, signal),
   );
+  remainingBlobPromises.forEach((p) => p.catch(() => {}));
 
-  // Prevent unhandled rejection warning if chunk 0 fails or gets aborted
-  remainingPromises.forEach((p) => p.catch(() => {}));
-
-  await playSingleAudioUrl(createdUrls[0], options.rate, sessionId, markPlaying);
-
-  for (const promise of remainingPromises) {
-    if (sessionId !== activeSessionId) {
-      createdUrls.forEach((u) => URL.revokeObjectURL(u));
-      return;
-    }
-    const nextUrl = await promise;
-    if (sessionId !== activeSessionId) {
-      URL.revokeObjectURL(nextUrl);
-      createdUrls.forEach((u) => URL.revokeObjectURL(u));
-      return;
-    }
-    createdUrls.push(nextUrl);
-    await playSingleAudioUrl(nextUrl, options.rate, sessionId, markPlaying);
+  try {
+    await playSingleAudioUrl(tempFirstUrl, options.rate, sessionId, markPlaying);
+  } finally {
+    URL.revokeObjectURL(tempFirstUrl);
   }
 
-  if (createdUrls.length === chunks.length) {
-    setCachedUrls(cacheKey, createdUrls);
+  for (const promise of remainingBlobPromises) {
+    if (sessionId !== activeSessionId) return;
+    const nextBlob = await promise;
+    if (sessionId !== activeSessionId) return;
+    blobs.push(nextBlob);
+    const tempUrl = URL.createObjectURL(nextBlob);
+    try {
+      await playSingleAudioUrl(tempUrl, options.rate, sessionId, markPlaying);
+    } finally {
+      URL.revokeObjectURL(tempUrl);
+    }
+  }
+
+  if (blobs.length === chunks.length) {
+    await saveBlobsToCache(cacheKey, blobs);
   }
 }
 
@@ -622,16 +809,26 @@ async function playWithGemini(
   options: SpeakOptions,
   sessionId: number,
   signal: AbortSignal,
+  preloadedUrls?: string[] | null,
 ): Promise<void> {
-  const url = await fetchGeminiAudioUrl(
-    text,
-    options.geminiVoice,
-    options.geminiApiKey,
-    signal,
-  );
-  if (sessionId !== activeSessionId) return;
+  const cacheKey = `gemini-${options.geminiVoice}-${hashText(text)}`;
+  let urls = preloadedUrls ?? (await loadCachedUrls(cacheKey));
+
+  if (!urls || urls.length === 0) {
+    options.onLoading?.();
+    const blob = await fetchGeminiAudioBlob(
+      text,
+      options.geminiVoice,
+      options.geminiApiKey,
+      signal,
+    );
+    if (sessionId !== activeSessionId) return;
+    urls = await saveBlobsToCache(cacheKey, [blob]);
+  }
+
+  if (sessionId !== activeSessionId || !urls[0]) return;
   let hasStarted = false;
-  await playSingleAudioUrl(url, options.rate, sessionId, () => {
+  await playSingleAudioUrl(urls[0], options.rate, sessionId, () => {
     if (!hasStarted && sessionId === activeSessionId) {
       hasStarted = true;
       options.onStart?.();
@@ -646,7 +843,9 @@ function playWithBrowser(
 ): Promise<void> {
   return new Promise<void>((resolve) => {
     if (!isTtsSupported()) {
-      options.onError?.('Sprachausgabe wird von diesem Browser nicht unterstützt.');
+      options.onError?.(
+        'Sprachausgabe wird von diesem Browser nicht unterstützt.',
+      );
       resolve();
       return;
     }
@@ -666,7 +865,11 @@ function playWithBrowser(
 
     const utterance = new SpeechSynthesisUtterance(text);
     const englishVoices = getEnglishVoices(options.accent);
-    const voice = pickBestVoice(englishVoices, options.accent, options.voiceUri);
+    const voice = pickBestVoice(
+      englishVoices,
+      options.accent,
+      options.voiceUri,
+    );
 
     if (voice) {
       utterance.voice = voice;
@@ -735,10 +938,14 @@ export function stopSpeaking(): void {
 export function speakText(text: string, options: SpeakOptions): () => void {
   stopSpeaking();
 
-  const trimmed = text.trim();
+  const trimmed = text.replace(/\s+/g, ' ').trim();
   if (!trimmed) {
     options.onEnd?.();
     return () => {};
+  }
+
+  if (options.bypassCooldown) {
+    clearProviderCooldown();
   }
 
   const sessionId = activeSessionId;
@@ -757,68 +964,103 @@ export function speakText(text: string, options: SpeakOptions): () => void {
       }
     };
 
-    // Determine provider attempt order
-    const plan: Array<{ provider: TtsProvider; silentIfUnavailable: boolean }> =
-      [];
-
-    if (options.provider === 'browser') {
-      plan.push({ provider: 'browser', silentIfUnavailable: false });
-    } else if (options.provider === 'groq') {
-      if (hasGroq) {
-        plan.push({ provider: 'groq', silentIfUnavailable: false });
+    // Fast path: even if preferred provider is in quota cooldown, cached clips on disk still play for 0 quota!
+    if (options.provider === 'groq' && hasGroq) {
+      const cached = await loadCachedUrls(
+        `groq-${options.groqVoice}-${hashText(trimmed)}`,
+      );
+      if (cached && cached.length > 0) {
+        try {
+          await playWithGroq(
+            trimmed,
+            options,
+            sessionId,
+            controller.signal,
+            cached,
+          );
+          finish();
+          return;
+        } catch {
+          // continue into normal fallback plan
+        }
       }
-      if (hasGemini) {
-        plan.push({ provider: 'gemini', silentIfUnavailable: !hasGroq });
+    } else if (options.provider === 'gemini' && hasGemini) {
+      const cached = await loadCachedUrls(
+        `gemini-${options.geminiVoice}-${hashText(trimmed)}`,
+      );
+      if (cached && cached.length > 0) {
+        try {
+          await playWithGemini(
+            trimmed,
+            options,
+            sessionId,
+            controller.signal,
+            cached,
+          );
+          finish();
+          return;
+        } catch {
+          // continue into normal fallback plan
+        }
       }
-      plan.push({ provider: 'browser', silentIfUnavailable: false });
-    } else {
-      if (hasGemini) {
-        plan.push({ provider: 'gemini', silentIfUnavailable: false });
-      }
-      if (hasGroq) {
-        plan.push({ provider: 'groq', silentIfUnavailable: !hasGemini });
-      }
-      plan.push({ provider: 'browser', silentIfUnavailable: false });
     }
 
-    let previousFailed: { provider: TtsProvider; isQuota: boolean } | null =
+    // Build provider execution plan skipping providers currently in quota cooldown
+    const candidates: TtsProvider[] = [];
+    if (options.provider === 'browser') {
+      candidates.push('browser');
+    } else if (options.provider === 'groq') {
+      if (hasGroq && !getActiveCooldown('groq')) candidates.push('groq');
+      if (hasGemini && !getActiveCooldown('gemini')) candidates.push('gemini');
+      // If both AI providers were in cooldown, still retry the secondary or browser
+      candidates.push('browser');
+    } else {
+      if (hasGemini && !getActiveCooldown('gemini')) candidates.push('gemini');
+      if (hasGroq && !getActiveCooldown('groq')) candidates.push('groq');
+      candidates.push('browser');
+    }
+
+    let previousFailed: { provider: TtsProvider; scope: QuotaScope } | null =
       null;
 
-    for (const step of plan) {
+    for (const provider of candidates) {
       if (sessionId !== activeSessionId) return;
 
       if (previousFailed) {
-        if (previousFailed.provider === 'groq' && step.provider === 'gemini') {
+        if (previousFailed.provider === 'groq' && provider === 'gemini') {
           options.onNotice?.(
-            previousFailed.isQuota
-              ? 'Groq-Stimmenlimit erreicht – wechsle automatisch zur Gemini-Stimme.'
-              : 'Groq-Stimme gerade nicht verfügbar – nutze automatisch die Gemini-Stimme.',
+            previousFailed.scope === 'day'
+              ? 'Groq-Tageslimit für Stimme erreicht – nutze für heute automatisch die Gemini-Stimme.'
+              : previousFailed.scope === 'minute'
+                ? 'Groq-Minutenlimit kurz erreicht – wechsle automatisch zur Gemini-Stimme.'
+                : 'Groq-Stimme gerade nicht verfügbar – nutze automatisch die Gemini-Stimme.',
           );
         } else if (
           previousFailed.provider === 'gemini' &&
-          step.provider === 'groq'
+          provider === 'groq'
         ) {
           options.onNotice?.(
-            previousFailed.isQuota
-              ? 'Gemini-Stimmenlimit erreicht – wechsle automatisch zur Groq-Stimme.'
-              : 'Gemini-Stimme gerade nicht verfügbar – nutze automatisch die Groq-Stimme.',
+            previousFailed.scope === 'day'
+              ? 'Gemini-Tageslimit für Stimme erreicht – nutze für heute automatisch die Groq-Stimme.'
+              : previousFailed.scope === 'minute'
+                ? 'Gemini-Minutenlimit kurz erreicht – wechsle automatisch zur Groq-Stimme.'
+                : 'Gemini-Stimme gerade nicht verfügbar – nutze automatisch die Groq-Stimme.',
           );
-        } else if (step.provider === 'browser') {
+        } else if (provider === 'browser') {
           options.onNotice?.(
-            'KI-Stimmen sind gerade ausgelastet – nutze vorübergehend die Browser-Stimme.',
+            'KI-Stimmen sind gerade im Limit – nutze vorübergehend die Browser-Stimme.',
           );
         }
       }
 
-      if (step.provider === 'browser') {
+      if (provider === 'browser') {
         await playWithBrowser(trimmed, options, sessionId);
         finish();
         return;
       }
 
       try {
-        options.onLoading?.();
-        if (step.provider === 'groq') {
+        if (provider === 'groq') {
           await playWithGroq(trimmed, options, sessionId, controller.signal);
         } else {
           await playWithGemini(trimmed, options, sessionId, controller.signal);
@@ -832,9 +1074,14 @@ export function speakText(text: string, options: SpeakOptions): () => void {
         ) {
           return;
         }
+        const ttsErr =
+          err instanceof TtsProviderError
+            ? err
+            : new TtsProviderError('Stimme fehlgeschlagen.');
+        recordProviderCooldown(provider, ttsErr);
         previousFailed = {
-          provider: step.provider,
-          isQuota: err instanceof TtsProviderError ? err.isQuota : false,
+          provider,
+          scope: ttsErr.quotaScope,
         };
       }
     }

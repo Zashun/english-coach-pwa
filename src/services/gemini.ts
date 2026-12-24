@@ -25,6 +25,12 @@ export const GEMINI_MODELS: GeminiModelOption[] = [
   },
 ];
 
+const FALLBACK_CASCADE = [
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-2.0-flash',
+];
+
 interface GeminiResponse {
   candidates?: Array<{
     content?: {
@@ -63,12 +69,16 @@ function formatGeminiError(status: number, bodyMessage?: string): Error {
   }
   if (status === 429) {
     return new Error(
-      'Das kostenlose Gemini-Tages- oder Minutenlimit ist kurzzeitig erreicht. Bitte warte einen kurzen Moment oder wechsle auf Flash Lite.',
+      'Das kostenlose KI-Limit ist kurzzeitig erreicht. Bitte warte einen kurzen Moment.',
     );
   }
   return new Error(
-    `Gemini-Fehler (${status})${bodyMessage ? `: ${bodyMessage.slice(0, 140)}` : ''}`,
+    `KI-Fehler (${status})${bodyMessage ? `: ${bodyMessage.slice(0, 140)}` : ''}`,
   );
+}
+
+function isRetryableOverload(status: number): boolean {
+  return status === 429 || status === 500 || status === 502 || status === 503 || status === 504;
 }
 
 async function callGemini(
@@ -84,9 +94,10 @@ async function callGemini(
     );
   }
 
-  let response: Response;
-  try {
-    if (useProxy) {
+  // Proxy handles multi-model Gemini + Groq Llama 3.3 70B fallback server-side in a single roundtrip
+  if (useProxy) {
+    let response: Response;
+    try {
       response = await fetch(PROXY_URL, {
         method: 'POST',
         headers: {
@@ -94,39 +105,79 @@ async function callGemini(
         },
         body: JSON.stringify({ action: 'gemini', model, payload }),
       });
-    } else {
-      response = await fetch(getEndpoint(model, apiKey), {
+    } catch {
+      throw new Error(
+        'Der Sprach-Server konnte nicht erreicht werden. Prüfe deine Internetverbindung.',
+      );
+    }
+
+    const data = (await response.json().catch(() => ({}))) as GeminiResponse;
+    if (!response.ok) {
+      throw formatGeminiError(response.status, data.error?.message);
+    }
+
+    const text = data.candidates?.[0]?.content?.parts
+      ?.map((p) => p.text ?? '')
+      .join('')
+      .trim();
+
+    if (!text) {
+      throw new Error(
+        'Die KI hat keine Antwort zurückgegeben. Bitte versuche es noch einmal.',
+      );
+    }
+    return text;
+  }
+
+  // Direct-key mode: cascade across distinct Gemini free-tier model buckets on 429/503
+  const modelsToTry = [
+    model,
+    ...FALLBACK_CASCADE.filter((m) => m !== model),
+  ];
+
+  let lastError: Error | null = null;
+
+  for (const candidateModel of modelsToTry) {
+    let response: Response;
+    try {
+      response = await fetch(getEndpoint(candidateModel, apiKey), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify(payload),
       });
+    } catch {
+      throw new Error(
+        'Gemini konnte nicht erreicht werden. Prüfe deine Internetverbindung.',
+      );
     }
-  } catch {
-    throw new Error(
-      'Gemini konnte nicht erreicht werden. Prüfe deine Internetverbindung.',
-    );
+
+    const data = (await response.json().catch(() => ({}))) as GeminiResponse;
+
+    if (response.ok) {
+      const text = data.candidates?.[0]?.content?.parts
+        ?.map((p) => p.text ?? '')
+        .join('')
+        .trim();
+
+      if (text) return text;
+      lastError = new Error(
+        'Gemini hat keine Antwort zurückgegeben. Bitte versuche es noch einmal.',
+      );
+      continue;
+    }
+
+    lastError = formatGeminiError(response.status, data.error?.message);
+    if (!isRetryableOverload(response.status)) {
+      throw lastError;
+    }
   }
 
-  const data = (await response.json().catch(() => ({}))) as GeminiResponse;
-
-  if (!response.ok) {
-    throw formatGeminiError(response.status, data.error?.message);
-  }
-
-  const text = data.candidates?.[0]?.content?.parts
-    ?.map((p) => p.text ?? '')
-    .join('')
-    .trim();
-
-  if (!text) {
-    throw new Error(
-      'Gemini hat keine Antwort zurückgegeben. Bitte versuche es noch einmal.',
-    );
-  }
-
-  return text;
+  throw (
+    lastError ??
+    new Error('Gemini ist gerade ausgelastet. Bitte versuche es gleich noch einmal.')
+  );
 }
 
 export async function sendConversationTurn(params: {
@@ -165,7 +216,6 @@ export async function sendConversationTurn(params: {
     },
   });
 
-  // Clean stray markdown just in case
   return raw.replace(/\*\*/g, '').replace(/\*/g, '').trim();
 }
 
@@ -197,11 +247,11 @@ export async function generateFeedback(params: {
     'Gesprächsprotokoll:',
     transcript,
     '',
-    'Erstelle eine wertschätzende, konkrete Auswertung auf DEUTSCH (nur die englischen Beispielsätze auf Englisch):',
-    '1. summary: 1–2 motivierende Sätze Gesamtfazit auf Deutsch.',
-    '2. strengths: 2–3 konkrete Punkte, was richtig gut lief (auf Deutsch, mit Bezug auf das Gesagte).',
-    '3. naturalPhrases: 2–3 Formulierungen, die noch natürlicher/muttersprachlicher klingen ("Statt X sagt man eher Y"). Beziehe dich direkt auf Sätze der Lernenden (falls das Gespräch sehr kurz war, gib passende Alltagsvorschläge zum Szenario).',
-    '4. corrections: 0–4 konkrete Grammatik- oder Wortwahl-Korrekturen direkt aus den Aussagen der Lernenden. Wenn kaum Fehler gemacht wurden, zeige nur 1 hilfreichen Feinschliff oder lass die Liste leer.',
+    'Erstelle eine wertschätzende, konkrete Auswertung auf DEUTSCH (nur die englischen Beispielsätze auf Englisch) exakt als JSON mit diesen Feldern:',
+    '1. "summary": 1–2 motivierende Sätze Gesamtfazit auf Deutsch.',
+    '2. "strengths": Array aus 2–3 kurzen Strings, was richtig gut lief (auf Deutsch, mit Bezug auf das Gesagte).',
+    '3. "naturalPhrases": Array aus 2–3 Objekten mit {"insteadOf": "...", "sayRather": "...", "explanationDe": "..."} ("Statt X sagt man eher Y"). Beziehe dich direkt auf Sätze der Lernenden.',
+    '4. "corrections": Array aus 0–4 Objekten mit {"original": "...", "corrected": "...", "explanationDe": "..."} für konkrete Grammatik- oder Wortwahl-Korrekturen. Wenn kaum Fehler gemacht wurden, zeige nur 1 hilfreichen Feinschliff oder ein leeres Array [].',
     '',
     'Wichtig: Formuliere alle Erklärungen klar, freundlich, ohne Fachjargon und auf Deutsch. Keine übermäßige Strenge!',
   ].join('\n');

@@ -6,11 +6,13 @@ const ALLOWED_ORIGINS = new Set([
   'http://127.0.0.1:5173',
 ]);
 
-const ALLOWED_GEMINI_MODELS = new Set([
+const GEMINI_CASCADE = [
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
   'gemini-2.0-flash',
-]);
+];
+
+const ALLOWED_GEMINI_MODELS = new Set(GEMINI_CASCADE);
 
 const ALLOWED_GROQ_VOICES = new Set([
   'hannah',
@@ -38,6 +40,7 @@ function corsHeaders(req: Request): HeadersInit {
     'Access-Control-Allow-Origin': allowed,
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    'Access-Control-Expose-Headers': 'Retry-After, X-Fallback-Model',
     Vary: 'Origin',
   };
 }
@@ -46,14 +49,123 @@ function jsonResponse(
   body: unknown,
   status: number,
   req: Request,
+  extraHeaders: Record<string, string> = {},
 ): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: {
       ...corsHeaders(req),
       'Content-Type': 'application/json',
+      ...extraHeaders,
     },
   });
+}
+
+function isRetryableStatus(status: number): boolean {
+  return (
+    status === 429 ||
+    status === 500 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504
+  );
+}
+
+interface GeminiPayload {
+  system_instruction?: { parts?: Array<{ text?: string }> };
+  contents?: Array<{
+    role?: string;
+    parts?: Array<{ text?: string }>;
+  }>;
+  generationConfig?: {
+    temperature?: number;
+    maxOutputTokens?: number;
+    responseMimeType?: string;
+  };
+}
+
+/**
+ * Fallback to Groq Llama 3.3 70B when all Google Gemini models hit 429/503.
+ * Returns a Gemini-compatible response envelope so the frontend works seamlessly.
+ */
+async function fallbackChatWithGroq(
+  groqKey: string,
+  payload: GeminiPayload,
+): Promise<{ ok: boolean; status: number; bodyText: string }> {
+  const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> =
+    [];
+
+  const sysText = payload.system_instruction?.parts
+    ?.map((p) => p.text ?? '')
+    .join('\n')
+    .trim();
+
+  const wantsJson =
+    payload.generationConfig?.responseMimeType === 'application/json';
+
+  if (sysText) {
+    messages.push({
+      role: 'system',
+      content: wantsJson ? `${sysText}\n\nRespond strictly with valid JSON.` : sysText,
+    });
+  } else if (wantsJson) {
+    messages.push({
+      role: 'system',
+      content: 'Respond strictly with valid JSON.',
+    });
+  }
+
+  for (const item of payload.contents ?? []) {
+    const content = (item.parts ?? []).map((p) => p.text ?? '').join('\n').trim();
+    if (!content) continue;
+    messages.push({
+      role: item.role === 'model' ? 'assistant' : 'user',
+      content,
+    });
+  }
+
+  const groqBody: Record<string, unknown> = {
+    model: 'llama-3.3-70b-versatile',
+    messages,
+    temperature: payload.generationConfig?.temperature ?? 0.7,
+    max_tokens: wantsJson
+      ? 1024
+      : (payload.generationConfig?.maxOutputTokens ?? 240),
+  };
+
+  if (wantsJson) {
+    groqBody.response_format = { type: 'json_object' };
+  }
+
+  const resp = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${groqKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(groqBody),
+  });
+
+  if (!resp.ok) {
+    return { ok: false, status: resp.status, bodyText: await resp.text() };
+  }
+
+  const data = (await resp.json()) as {
+    choices?: Array<{ message?: { content?: string } }>;
+  };
+  const replyText = data.choices?.[0]?.message?.content?.trim() ?? '';
+
+  const wrapped = JSON.stringify({
+    candidates: [
+      {
+        content: {
+          parts: [{ text: replyText }],
+        },
+      },
+    ],
+  });
+
+  return { ok: true, status: 200, bodyText: wrapped };
 }
 
 Deno.serve(async (req: Request) => {
@@ -62,7 +174,7 @@ Deno.serve(async (req: Request) => {
   }
 
   if (req.method === 'GET') {
-    return jsonResponse({ ok: true, service: 'english-coach-proxy' }, 200, req);
+    return jsonResponse({ ok: true, service: 'english-coach-proxy', v: 2 }, 200, req);
   }
 
   if (req.method !== 'POST') {
@@ -110,12 +222,12 @@ Deno.serve(async (req: Request) => {
       status: upstream.status,
       headers: {
         ...corsHeaders(req),
-        'Content-Type': upstream.headers.get('content-type') ?? 'application/json',
+        'Content-Type':
+          upstream.headers.get('content-type') ?? 'application/json',
       },
     });
   }
 
-  // JSON requests -> Gemini chat/feedback, Groq TTS, or Gemini TTS
   let body: Record<string, unknown>;
   try {
     body = (await req.json()) as Record<string, unknown>;
@@ -126,28 +238,71 @@ Deno.serve(async (req: Request) => {
   const action = body.action;
 
   if (action === 'gemini') {
-    if (!geminiKey) {
-      return jsonResponse({ error: 'GEMINI_API_KEY missing on server' }, 500, req);
+    if (!geminiKey && !groqKey) {
+      return jsonResponse({ error: 'API keys missing on server' }, 500, req);
     }
-    const requestedModel =
+
+    const primaryModel =
       typeof body.model === 'string' && ALLOWED_GEMINI_MODELS.has(body.model)
         ? body.model
         : 'gemini-2.5-flash';
 
-    const upstream = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-        requestedModel,
-      )}:generateContent?key=${encodeURIComponent(geminiKey)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body.payload ?? {}),
-      },
-    );
+    const modelsToTry = geminiKey
+      ? [primaryModel, ...GEMINI_CASCADE.filter((m) => m !== primaryModel)]
+      : [];
 
-    const text = await upstream.text();
-    return new Response(text, {
-      status: upstream.status,
+    const payload = (body.payload ?? {}) as GeminiPayload;
+    let lastStatus = 503;
+    let lastText = '{"error":{"message":"Upstream unavailable"}}';
+
+    for (const candidateModel of modelsToTry) {
+      const upstream = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+          candidateModel,
+        )}:generateContent?key=${encodeURIComponent(geminiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        },
+      );
+
+      const text = await upstream.text();
+      if (upstream.ok) {
+        return new Response(text, {
+          status: 200,
+          headers: {
+            ...corsHeaders(req),
+            'Content-Type': 'application/json',
+            'X-Fallback-Model': candidateModel,
+          },
+        });
+      }
+
+      lastStatus = upstream.status;
+      lastText = text;
+      if (!isRetryableStatus(upstream.status)) {
+        break;
+      }
+    }
+
+    // Third-tier fallback: Groq Llama 3.3 70B when Google Gemini is temporarily exhausted
+    if (groqKey && isRetryableStatus(lastStatus)) {
+      const groqRes = await fallbackChatWithGroq(groqKey, payload);
+      if (groqRes.ok) {
+        return new Response(groqRes.bodyText, {
+          status: 200,
+          headers: {
+            ...corsHeaders(req),
+            'Content-Type': 'application/json',
+            'X-Fallback-Model': 'groq:llama-3.3-70b-versatile',
+          },
+        });
+      }
+    }
+
+    return new Response(lastText, {
+      status: lastStatus,
       headers: {
         ...corsHeaders(req),
         'Content-Type': 'application/json',
@@ -188,11 +343,15 @@ Deno.serve(async (req: Request) => {
 
     if (!upstream.ok) {
       const errText = await upstream.text();
+      const extra: Record<string, string> = {};
+      const retryAfter = upstream.headers.get('retry-after');
+      if (retryAfter) extra['Retry-After'] = retryAfter;
       return new Response(errText, {
         status: upstream.status,
         headers: {
           ...corsHeaders(req),
           'Content-Type': 'application/json',
+          ...extra,
         },
       });
     }
@@ -245,11 +404,15 @@ Deno.serve(async (req: Request) => {
     );
 
     const text = await upstream.text();
+    const extra: Record<string, string> = {};
+    const retryAfter = upstream.headers.get('retry-after');
+    if (retryAfter) extra['Retry-After'] = retryAfter;
     return new Response(text, {
       status: upstream.status,
       headers: {
         ...corsHeaders(req),
         'Content-Type': 'application/json',
+        ...extra,
       },
     });
   }

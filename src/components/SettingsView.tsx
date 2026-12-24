@@ -103,6 +103,7 @@ export function SettingsView({
     speakText(
       sample,
       buildSpeakOptions(settings, {
+        bypassCooldown: true,
         onLoading: () => setTestingVoice(true),
         onStart: () => setTestingVoice(true),
         onEnd: () => setTestingVoice(false),
