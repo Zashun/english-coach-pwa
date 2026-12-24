@@ -13,6 +13,7 @@ const PHRASES_KEY = 'english_coach_v1_phrases';
 const SESSIONS_KEY = 'english_coach_v1_sessions';
 const CUSTOM_SCENARIOS_KEY = 'english_coach_v1_custom_scenarios';
 const XP_PENALTY_KEY = 'english_coach_v1_xp_penalty';
+const BONUS_XP_KEY = 'english_coach_v1_bonus_xp';
 
 const VALID_TTS_PROVIDERS: TtsProvider[] = ['groq', 'gemini', 'browser'];
 const VALID_GROQ_VOICES: GroqVoiceId[] = [
@@ -238,5 +239,18 @@ export function loadXpPenalty(): number {
 export function saveXpPenalty(total: number): number {
   const safe = Math.max(0, Math.round(total));
   writeJson(XP_PENALTY_KEY, safe);
+  return safe;
+}
+
+export function loadBonusXp(): number {
+  const val = readJson<number>(BONUS_XP_KEY, 0);
+  return typeof val === 'number' && Number.isFinite(val) && val > 0
+    ? Math.round(val)
+    : 0;
+}
+
+export function saveBonusXp(total: number): number {
+  const safe = Math.max(0, Math.round(total));
+  writeJson(BONUS_XP_KEY, safe);
   return safe;
 }

@@ -165,9 +165,21 @@ function buildModeStats(sessions: SessionRecord[]): ModeStats {
   };
 }
 
+const WEEKLY_GOAL_TARGET = 3;
+
+function getStartOfIsoWeek(date: Date): number {
+  const d = new Date(date);
+  d.setHours(0, 0, 0, 0);
+  const day = d.getDay(); // 0 = Sun, 1 = Mon, ...
+  const diffToMonday = day === 0 ? 6 : day - 1;
+  d.setDate(d.getDate() - diffToMonday);
+  return d.getTime();
+}
+
 export function computeProgressStats(
   sessions: SessionRecord[],
   xpPenaltyTotal = 0,
+  bonusXpTotal = 0,
 ): ProgressStats {
   const sorted = [...sessions].sort((a, b) => b.createdAt - a.createdAt);
   const voiceSessions = sorted.filter(
@@ -178,9 +190,17 @@ export function computeProgressStats(
   const voice = buildModeStats(voiceSessions);
   const text = buildModeStats(textSessions);
 
-  const earnedXp = voice.xp + text.xp;
-  const totalXp = Math.max(0, earnedXp - Math.max(0, Math.round(xpPenaltyTotal)));
+  const earnedXp = voice.xp + text.xp + Math.max(0, Math.round(bonusXpTotal));
+  const totalXp = Math.max(
+    0,
+    earnedXp - Math.max(0, Math.round(xpPenaltyTotal)),
+  );
   const levelInfo = getLevelInfo(totalXp);
+
+  const weekStart = getStartOfIsoWeek(new Date());
+  const weeklySessionsCount = sorted.filter(
+    (s) => s.createdAt >= weekStart && s.messages.some((m) => m.role === 'user'),
+  ).length;
 
   let combinedScore: number | null = null;
   if (voice.avgScore !== null && text.avgScore !== null) {
@@ -213,5 +233,7 @@ export function computeProgressStats(
     voice,
     text,
     evaluatedCount: evaluated.length,
+    weeklySessionsCount,
+    weeklyGoalTarget: WEEKLY_GOAL_TARGET,
   };
 }

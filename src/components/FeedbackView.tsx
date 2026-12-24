@@ -16,6 +16,7 @@ import {
   Mic,
   RotateCcw,
   Sparkles,
+  Target,
   Volume2,
   Wrench,
   X,
@@ -218,6 +219,17 @@ export function FeedbackView({
                             {feedback.xpEarned} XP
                           </span>
                         )}
+                        {typeof feedback.missionsTotal === 'number' &&
+                          feedback.missionsTotal > 0 && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-success-soft px-2.5 py-0.5 text-xs font-bold text-success">
+                              <Target className="h-3 w-3" aria-hidden="true" />
+                              Ziele {feedback.missionsCompleted ?? 0}/
+                              {feedback.missionsTotal}
+                              {feedback.missionBonusXp
+                                ? ` (+${feedback.missionBonusXp} Bonus)`
+                                : ''}
+                            </span>
+                          )}
                       </div>
                     </div>
                   </div>

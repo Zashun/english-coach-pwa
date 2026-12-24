@@ -7,12 +7,14 @@ import {
   Info,
   Keyboard,
   Mic,
+  Sparkles,
   Trash2,
   Volume2,
   X,
 } from 'lucide-react';
 import type { AppSettings, SavedPhrase, SessionRecord } from '../types';
 import { scoreToGermanGrade } from '../services/progress';
+import { PhraseSprintModal } from './PhraseSprintModal';
 import {
   buildSpeakOptions,
   primeAudioPlayback,
@@ -25,6 +27,7 @@ interface PhrasebookViewProps {
   settings: AppSettings;
   onToggleMastered: (id: string) => void;
   onDeletePhrase: (id: string) => void;
+  onAwardBonusXp: (xp: number) => void;
   onOpenSession: (session: SessionRecord) => void;
   onDeleteSession: (id: string) => void;
 }
@@ -48,10 +51,12 @@ export function PhrasebookView({
   settings,
   onToggleMastered,
   onDeletePhrase,
+  onAwardBonusXp,
   onOpenSession,
   onDeleteSession,
 }: PhrasebookViewProps) {
   const [section, setSection] = useState<'phrases' | 'history'>('phrases');
+  const [sprintOpen, setSprintOpen] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
 
@@ -159,7 +164,32 @@ export function PhrasebookView({
               </p>
             </div>
           ) : (
-            <ul className="flex flex-col gap-3">
+            <>
+              <button
+                type="button"
+                onClick={() => setSprintOpen(true)}
+                className="flex w-full items-center justify-between gap-3 rounded-2xl border border-brand/30 bg-brand-soft p-4 text-left transition hover:opacity-95 active:scale-[0.99]"
+              >
+                <div className="flex items-center gap-3">
+                  <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-brand text-brand-ink">
+                    <Sparkles className="h-5 w-5" aria-hidden="true" />
+                  </span>
+                  <div className="flex flex-col">
+                    <span className="text-sm font-bold text-ink">
+                      Nachsprech-Training starten
+                    </span>
+                    <span className="text-xs text-ink-muted">
+                      Bis zu 5 gemerkte Phrasen laut üben · +10 XP pro Treffer
+                    </span>
+                  </div>
+                </div>
+                <ChevronRight
+                  className="h-5 w-5 shrink-0 text-brand"
+                  aria-hidden="true"
+                />
+              </button>
+
+              <ul className="flex flex-col gap-3">
               {phrases.map((item) => (
                 <li
                   key={item.id}
@@ -226,8 +256,19 @@ export function PhrasebookView({
                 </li>
               ))}
             </ul>
+            </>
           )}
         </>
+      )}
+
+      {sprintOpen && phrases.length > 0 && (
+        <PhraseSprintModal
+          phrases={phrases}
+          settings={settings}
+          onAwardXp={onAwardBonusXp}
+          onMarkMastered={onToggleMastered}
+          onClose={() => setSprintOpen(false)}
+        />
       )}
 
       {section === 'history' && (

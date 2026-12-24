@@ -61,9 +61,9 @@ export interface Scenario {
   systemPrompt: string;
   openingLine: string;
   tipDe: string;
+  missions?: string[];
   isCustom?: boolean;
   requiredLevel?: number;
-  comingSoon?: boolean;
 }
 
 export interface ChatMessage {
@@ -100,6 +100,9 @@ export interface FeedbackResult {
   scores?: FeedbackScores;
   estimatedCefr?: CefrLevel;
   xpEarned?: number;
+  missionsCompleted?: number;
+  missionsTotal?: number;
+  missionBonusXp?: number;
 }
 
 export interface SavedPhrase {
@@ -176,6 +179,8 @@ export interface ProgressStats {
   voice: ModeStats;
   text: ModeStats;
   evaluatedCount: number;
+  weeklySessionsCount: number;
+  weeklyGoalTarget: number;
 }
 
 export interface AppSettings {

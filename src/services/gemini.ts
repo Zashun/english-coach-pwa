@@ -272,10 +272,21 @@ export async function generateFeedback(params: {
 
   const userTurns = params.messages.filter((m) => m.role === 'user').length;
   const isVoice = params.practiceMode === 'voice';
+  const missions = params.scenario.missions ?? [];
 
   const modeCriteria = isVoice
     ? 'Dies war eine GESPROCHENE Übung (Spracherkennung/Transkript – ignoriere fehlende Satzzeichen oder kleine Hörfehler der Transkription!). Bewerte vor allem Flüssigkeit, Natürlichkeit im gesprochenen Alltag, Reaktionsfähigkeit und verständliche Wortwahl.'
     : 'Dies war eine SCHRIFTLICHE Übung (Text-Chat). Bewerte neben Natürlichkeit und Wortwahl auch Klarheit, Satzbau, Rechtschreibung und Groß-/Kleinschreibung freundlich mit.';
+
+  const missionPromptBlock =
+    missions.length > 0
+      ? [
+          '',
+          'Szenario-Ziele (prüfe ehrlich, wie viele davon die Lernende im Gespräch umgesetzt hat):',
+          ...missions.map((m, idx) => `${idx + 1}. ${m}`),
+          `7. "missionsCompleted": ganze Zahl von 0 bis ${missions.length}.`,
+        ]
+      : [];
 
   const prompt = [
     `Du bist ein freundlicher, ermutigender Englisch-Coach für eine deutsche Muttersprachlerin (ca. Niveau B1).`,
@@ -296,65 +307,75 @@ export async function generateFeedback(params: {
     `   - "fluency": ${isVoice ? 'Gesprächsfluss & Reaktionsfreude' : 'Ausdruck & Klarheit'}`,
     '   - "overall": Gesamtwert 0–100',
     '6. "estimatedCefr": Einer der exakten Werte "A2", "B1", "B1+", "B2", "B2+" oder "C1".',
+    ...missionPromptBlock,
     '',
     'Wichtig: Formuliere alle Erklärungen klar, freundlich, ohne Fachjargon und auf Deutsch.',
   ].join('\n');
 
-  const schema = {
-    type: 'OBJECT',
-    properties: {
-      summary: { type: 'STRING' },
-      strengths: {
-        type: 'ARRAY',
-        items: { type: 'STRING' },
-      },
-      naturalPhrases: {
-        type: 'ARRAY',
-        items: {
-          type: 'OBJECT',
-          properties: {
-            insteadOf: { type: 'STRING' },
-            sayRather: { type: 'STRING' },
-            explanationDe: { type: 'STRING' },
-          },
-          required: ['insteadOf', 'sayRather', 'explanationDe'],
-        },
-      },
-      corrections: {
-        type: 'ARRAY',
-        items: {
-          type: 'OBJECT',
-          properties: {
-            original: { type: 'STRING' },
-            corrected: { type: 'STRING' },
-            explanationDe: { type: 'STRING' },
-          },
-          required: ['original', 'corrected', 'explanationDe'],
-        },
-      },
-      scores: {
+  const schemaProperties: Record<string, unknown> = {
+    summary: { type: 'STRING' },
+    strengths: {
+      type: 'ARRAY',
+      items: { type: 'STRING' },
+    },
+    naturalPhrases: {
+      type: 'ARRAY',
+      items: {
         type: 'OBJECT',
         properties: {
-          overall: { type: 'NUMBER' },
-          naturalness: { type: 'NUMBER' },
-          grammarVocab: { type: 'NUMBER' },
-          fluency: { type: 'NUMBER' },
+          insteadOf: { type: 'STRING' },
+          sayRather: { type: 'STRING' },
+          explanationDe: { type: 'STRING' },
         },
-        required: ['overall', 'naturalness', 'grammarVocab', 'fluency'],
-      },
-      estimatedCefr: {
-        type: 'STRING',
-        enum: CEFR_ORDER,
+        required: ['insteadOf', 'sayRather', 'explanationDe'],
       },
     },
-    required: [
-      'summary',
-      'strengths',
-      'naturalPhrases',
-      'corrections',
-      'scores',
-      'estimatedCefr',
-    ],
+    corrections: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          original: { type: 'STRING' },
+          corrected: { type: 'STRING' },
+          explanationDe: { type: 'STRING' },
+        },
+        required: ['original', 'corrected', 'explanationDe'],
+      },
+    },
+    scores: {
+      type: 'OBJECT',
+      properties: {
+        overall: { type: 'NUMBER' },
+        naturalness: { type: 'NUMBER' },
+        grammarVocab: { type: 'NUMBER' },
+        fluency: { type: 'NUMBER' },
+      },
+      required: ['overall', 'naturalness', 'grammarVocab', 'fluency'],
+    },
+    estimatedCefr: {
+      type: 'STRING',
+      enum: CEFR_ORDER,
+    },
+  };
+
+  const requiredFields = [
+    'summary',
+    'strengths',
+    'naturalPhrases',
+    'corrections',
+    'scores',
+    'estimatedCefr',
+  ];
+
+  if (missions.length > 0) {
+    schemaProperties.missionsCompleted = { type: 'NUMBER' };
+    requiredFields.push('missionsCompleted');
+  }
+
+  const schema = {
+    type: 'OBJECT',
+    properties: schemaProperties,
+    required: requiredFields,
   };
 
   const raw = await callGemini(params.apiKey, params.model, {
@@ -391,11 +412,30 @@ export async function generateFeedback(params: {
   };
 
   const estimatedCefr = normalizeCefr(parsed.estimatedCefr, overall);
-  const xpEarned = calculateSessionXp({
+  const missionsTotal = missions.length;
+  const missionsCompleted =
+    missionsTotal > 0
+      ? Math.max(
+          0,
+          Math.min(
+            missionsTotal,
+            Math.round(Number(parsed.missionsCompleted) || 0),
+          ),
+        )
+      : 0;
+  const missionBonusXp =
+    missionsTotal > 0
+      ? missionsCompleted === missionsTotal
+        ? 15
+        : missionsCompleted * 5
+      : 0;
+
+  const baseXp = calculateSessionXp({
     mode: params.practiceMode,
     userTurns,
     overallScore: overall,
   });
+  const xpEarned = baseXp + missionBonusXp;
 
   return {
     summary:
@@ -428,6 +468,9 @@ export async function generateFeedback(params: {
     scores,
     estimatedCefr,
     xpEarned,
+    ...(missionsTotal > 0
+      ? { missionsCompleted, missionsTotal, missionBonusXp }
+      : {}),
   };
 }
 
@@ -537,6 +580,59 @@ export async function translateTextWithGemini(params: {
       maxOutputTokens: 200,
     },
   });
+}
+
+export interface PhraseHelpResult {
+  simpleEn: string;
+  naturalEn: string;
+  tipDe: string;
+}
+
+export async function getPhraseHelp(params: {
+  apiKey: string;
+  model: string;
+  germanQuery: string;
+  scenario: Scenario;
+}): Promise<PhraseHelpResult> {
+  const prompt = [
+    `Eine deutsche Englisch-Lernende (B1) steckt im Szenario "${params.scenario.title}" fest und fragt:`,
+    `"Wie sage ich auf Englisch: ${params.germanQuery}"`,
+    '',
+    'Gib exakt ein JSON-Objekt mit diesen drei Feldern zurück:',
+    '- "simpleEn": eine einfache, klare englische Formulierung',
+    '- "naturalEn": eine sehr natürliche, muttersprachliche Alltags-Formulierung',
+    '- "tipDe": ein ganz kurzer deutscher Hinweis (max. 1 Satz)',
+  ].join('\n');
+
+  const schema = {
+    type: 'OBJECT',
+    properties: {
+      simpleEn: { type: 'STRING' },
+      naturalEn: { type: 'STRING' },
+      tipDe: { type: 'STRING' },
+    },
+    required: ['simpleEn', 'naturalEn', 'tipDe'],
+  };
+
+  const raw = await callGemini(params.apiKey, params.model, {
+    contents: [{ role: 'user', parts: [{ text: prompt }] }],
+    generationConfig: {
+      temperature: 0.35,
+      responseMimeType: 'application/json',
+      responseSchema: schema,
+    },
+  });
+
+  const parsed = JSON.parse(stripJsonFences(raw)) as Partial<PhraseHelpResult>;
+  if (!parsed.simpleEn && !parsed.naturalEn) {
+    throw new Error('Formulierungshilfe konnte nicht geladen werden.');
+  }
+
+  return {
+    simpleEn: (parsed.simpleEn ?? parsed.naturalEn ?? '').trim(),
+    naturalEn: (parsed.naturalEn ?? parsed.simpleEn ?? '').trim(),
+    tipDe: (parsed.tipDe ?? 'Beide Varianten passen gut im Alltag.').trim(),
+  };
 }
 
 export async function testGeminiConnection(

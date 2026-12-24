@@ -2,6 +2,7 @@ import { useState } from 'react';
 import {
   Award,
   Bookmark,
+  BookmarkCheck,
   Calendar,
   Car,
   Check,
@@ -14,6 +15,7 @@ import {
   Hotel,
   KeyRound,
   Keyboard,
+  Lightbulb,
   Lock,
   MapPin,
   MessageCircle,
@@ -24,15 +26,27 @@ import {
   ShoppingBag,
   Sparkles,
   Trash2,
+  Trophy,
+  Unlock,
   Users,
   Utensils,
+  Volume2,
 } from 'lucide-react';
-import { SCENARIOS, UPCOMING_SCENARIOS } from '../data/scenarios';
+import { getDailyPhrase } from '../data/dailyPhrases';
+import { SCENARIOS, UNLOCKABLE_SCENARIOS } from '../data/scenarios';
 import { isProxyConfigured } from '../services/proxy';
+import { isPhraseSaved } from '../services/storage';
 import type { SyncStatus } from '../services/sync';
+import {
+  buildSpeakOptions,
+  primeAudioPlayback,
+  speakText,
+} from '../services/tts';
 import type {
+  AppSettings,
   PracticeMode,
   ProgressStats,
+  SavedPhrase,
   Scenario,
   ScenarioCategory,
   ScenarioIconId,
@@ -42,6 +56,8 @@ import type {
 interface HomeViewProps {
   hasGeminiKey: boolean;
   phraseCount: number;
+  savedPhrases: SavedPhrase[];
+  settings: AppSettings;
   customScenarios: Scenario[];
   practiceMode: PracticeMode;
   progress: ProgressStats;
@@ -50,6 +66,12 @@ interface HomeViewProps {
   syncStatus: SyncStatus;
   onChangePracticeMode: (mode: PracticeMode) => void;
   onSelectScenario: (scenario: Scenario) => void;
+  onSaveDailyPhrase: (entry: {
+    phrase: string;
+    explanationDe: string;
+    scenarioTitle: string;
+    kind: 'natural';
+  }) => void;
   onOpenCreateScenario: () => void;
   onEditCustomScenario: (scenario: Scenario) => void;
   onDeleteCustomScenario: (id: string) => void;
@@ -105,6 +127,8 @@ function ScenarioIcon({
 export function HomeView({
   hasGeminiKey,
   phraseCount,
+  savedPhrases,
+  settings,
   customScenarios,
   practiceMode,
   progress,
@@ -113,6 +137,7 @@ export function HomeView({
   syncStatus,
   onChangePracticeMode,
   onSelectScenario,
+  onSaveDailyPhrase,
   onOpenCreateScenario,
   onEditCustomScenario,
   onDeleteCustomScenario,
@@ -123,6 +148,14 @@ export function HomeView({
     'Alle' | ScenarioCategory
   >('Alle');
   const [copiedCode, setCopiedCode] = useState(false);
+
+  const dailyPhrase = getDailyPhrase();
+  const dailySaved = isPhraseSaved(savedPhrases, dailyPhrase.phrase);
+
+  const handleSpeakDaily = () => {
+    primeAudioPlayback();
+    speakText(dailyPhrase.phrase, buildSpeakOptions(settings));
+  };
 
   const handleCopySyncCode = () => {
     void navigator.clipboard?.writeText(syncCode);
@@ -271,6 +304,42 @@ export function HomeView({
           </div>
         </div>
 
+        {/* Relaxed Weekly Goal (3x per week) */}
+        <div className="flex items-center justify-between gap-2 rounded-xl bg-subtle/60 px-3 py-2">
+          <div className="flex items-center gap-2">
+            <Trophy
+              className={`h-4 w-4 shrink-0 ${
+                progress.weeklySessionsCount >= progress.weeklyGoalTarget
+                  ? 'text-success'
+                  : 'text-accent'
+              }`}
+              aria-hidden="true"
+            />
+            <span className="text-xs font-semibold text-ink">
+              {progress.weeklySessionsCount >= progress.weeklyGoalTarget
+                ? 'Wochenziel geschafft!'
+                : `Wochenziel: ${progress.weeklySessionsCount} von ${progress.weeklyGoalTarget} Übungen`}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5" aria-hidden="true">
+            {Array.from({ length: progress.weeklyGoalTarget }).map((_, idx) => {
+              const done = idx < progress.weeklySessionsCount;
+              return (
+                <span
+                  key={idx}
+                  className={`flex h-5 w-5 items-center justify-center rounded-full text-[10px] font-bold ${
+                    done
+                      ? 'bg-success text-white'
+                      : 'border border-line bg-card text-ink-muted'
+                  }`}
+                >
+                  {done ? <Check className="h-3 w-3" /> : idx + 1}
+                </span>
+              );
+            })}
+          </div>
+        </div>
+
         {/* Always-visible Sync Code bar */}
         <div className="flex items-center justify-between gap-2 rounded-xl border border-line/80 bg-surface px-3 py-2">
           <div className="flex min-w-0 items-center gap-2">
@@ -364,6 +433,63 @@ export function HomeView({
 
         <p className="text-[11px] text-ink-muted">
           Aktiv: {usage.activeProviderLabel} · Geschätzte Werte (Tages-Reset um 0 Uhr) · Schreiben unbegrenzt
+        </p>
+      </section>
+
+      {/* Phrase of the Day Card (0 API calls!) */}
+      <section
+        aria-label="Alltags-Phrase des Tages"
+        className="flex flex-col gap-2.5 rounded-2xl border border-brand/25 bg-brand-soft/50 p-4"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-brand">
+            <Lightbulb className="h-4 w-4" aria-hidden="true" />
+            Alltags-Phrase des Tages
+          </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={handleSpeakDaily}
+              className="inline-flex h-8 items-center gap-1 rounded-lg bg-card px-2.5 text-[11px] font-semibold text-ink shadow-xs transition active:scale-95"
+            >
+              <Volume2 className="h-3.5 w-3.5 text-brand" aria-hidden="true" />
+              <span>Anhören</span>
+            </button>
+            <button
+              type="button"
+              disabled={dailySaved}
+              onClick={() =>
+                onSaveDailyPhrase({
+                  phrase: dailyPhrase.phrase,
+                  explanationDe: `${dailyPhrase.meaningDe} – ${dailyPhrase.contextDe}`,
+                  scenarioTitle: 'Phrase des Tages',
+                  kind: 'natural',
+                })
+              }
+              className={`inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-[11px] font-semibold transition active:scale-95 ${
+                dailySaved
+                  ? 'bg-success-soft text-success'
+                  : 'bg-brand text-brand-ink'
+              }`}
+            >
+              {dailySaved ? (
+                <>
+                  <BookmarkCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Gemerkt</span>
+                </>
+              ) : (
+                <>
+                  <Bookmark className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Merken</span>
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+        <p className="text-base font-bold text-ink">„{dailyPhrase.phrase}“</p>
+        <p className="text-xs leading-relaxed text-ink-muted">
+          <strong className="text-ink">{dailyPhrase.meaningDe}</strong> ·{' '}
+          {dailyPhrase.contextDe}
         </p>
       </section>
 
@@ -498,52 +624,95 @@ export function HomeView({
         </ul>
       </section>
 
-      {/* Upcoming Higher-Level Scenarios Preview */}
+      {/* Unlockable Challenging Higher-Level Scenarios */}
       {selectedCategory === 'Alle' && (
         <section
-          aria-labelledby="upcoming-heading"
+          aria-labelledby="unlockable-heading"
           className="mt-2 flex flex-col gap-2.5"
         >
           <div className="flex items-center justify-between px-0.5">
             <h2
-              id="upcoming-heading"
-              className="flex items-center gap-1.5 text-sm font-semibold text-ink-muted"
+              id="unlockable-heading"
+              className="flex items-center gap-1.5 text-sm font-semibold text-ink"
             >
-              <Lock className="h-4 w-4" aria-hidden="true" />
-              Höhere Level – Vorschau
+              <Trophy className="h-4 w-4 text-accent" aria-hidden="true" />
+              Profi-Szenarien (Level-Freischaltung)
             </h2>
             <span className="text-[11px] font-medium text-ink-muted">
-              Demnächst freischaltbar
+              Dein Level: {progress.level}
             </span>
           </div>
 
-          <ul className="flex flex-col gap-2">
-            {UPCOMING_SCENARIOS.map((scenario) => (
-              <li
-                key={scenario.id}
-                className="flex items-center gap-3.5 rounded-2xl border border-dashed border-line bg-card/60 p-3.5 opacity-75"
-              >
-                <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-subtle">
-                  <ScenarioIcon icon={scenario.icon} muted />
-                </span>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
-                    <span className="truncate text-sm font-semibold text-ink">
-                      {scenario.title}
-                    </span>
-                    <span className="shrink-0 rounded-full bg-subtle px-2 py-0.5 text-[10px] font-semibold text-ink-muted">
-                      {scenario.level}
-                    </span>
+          <ul className="flex flex-col gap-2.5">
+            {UNLOCKABLE_SCENARIOS.map((scenario) => {
+              const reqLevel = scenario.requiredLevel ?? 5;
+              const unlocked = progress.level >= reqLevel;
+
+              if (unlocked) {
+                return (
+                  <li key={scenario.id}>
+                    <button
+                      type="button"
+                      onClick={() => onSelectScenario(scenario)}
+                      className="group flex w-full items-center gap-3.5 rounded-2xl border border-accent/40 bg-card p-3.5 text-left shadow-xs transition hover:border-brand/60 hover:shadow-sm active:scale-[0.99]"
+                    >
+                      <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-accent-soft text-accent">
+                        <ScenarioIcon icon={scenario.icon} />
+                      </span>
+                      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                        <span className="flex items-center gap-2">
+                          <span className="truncate text-base font-semibold text-ink">
+                            {scenario.title}
+                          </span>
+                          <span className="shrink-0 rounded-full bg-accent-soft px-2 py-0.5 text-[11px] font-bold text-accent">
+                            {scenario.level}
+                          </span>
+                        </span>
+                        <span className="line-clamp-2 text-xs leading-snug text-ink-muted">
+                          {scenario.description}
+                        </span>
+                        <span className="mt-0.5 inline-flex items-center gap-1 text-[11px] font-semibold text-success">
+                          <Unlock className="h-3 w-3" aria-hidden="true" />
+                          Freigeschaltet (ab Lv. {reqLevel})
+                        </span>
+                      </span>
+                      <ChevronRight
+                        className="h-5 w-5 shrink-0 text-ink-muted transition group-hover:translate-x-0.5 group-hover:text-brand"
+                        aria-hidden="true"
+                      />
+                    </button>
+                  </li>
+                );
+              }
+
+              return (
+                <li
+                  key={scenario.id}
+                  className="flex items-center gap-3.5 rounded-2xl border border-dashed border-line bg-card/60 p-3.5 opacity-80"
+                >
+                  <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-subtle">
+                    <ScenarioIcon icon={scenario.icon} muted />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className="truncate text-sm font-semibold text-ink">
+                        {scenario.title}
+                      </span>
+                      <span className="shrink-0 rounded-full bg-subtle px-2 py-0.5 text-[10px] font-semibold text-ink-muted">
+                        {scenario.level}
+                      </span>
+                    </div>
+                    <p className="line-clamp-1 text-xs text-ink-muted">
+                      {scenario.description}
+                    </p>
                   </div>
-                  <p className="truncate text-xs text-ink-muted">
-                    {scenario.description}
-                  </p>
-                </div>
-                <span className="shrink-0 rounded-xl bg-subtle px-2.5 py-1 text-[11px] font-semibold text-ink-muted">
-                  Ab Lv. {scenario.requiredLevel}
-                </span>
-              </li>
-            ))}
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-subtle px-2.5 py-1 text-[11px] font-semibold text-ink-muted">
+                    <Lock className="h-3 w-3" aria-hidden="true" />
+                    Ab Lv. {reqLevel}
+                  </span>
+                </li>
+              );
+            })}
           </ul>
         </section>
       )}

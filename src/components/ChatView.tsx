@@ -2,8 +2,12 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
+  Check,
+  ChevronDown,
+  ChevronUp,
   Eye,
   EyeOff,
+  HelpCircle,
   Info,
   Keyboard,
   Languages,
@@ -12,6 +16,7 @@ import {
   Send,
   Sparkles,
   Square,
+  Target,
   Volume2,
   VolumeX,
   X,
@@ -25,7 +30,11 @@ import type {
   UsageSummary,
   VoiceStatus,
 } from '../types';
-import { sendConversationTurn } from '../services/gemini';
+import {
+  getPhraseHelp,
+  sendConversationTurn,
+  type PhraseHelpResult,
+} from '../services/gemini';
 import { getTranslationXpCost } from '../services/progress';
 import { isProxyConfigured } from '../services/proxy';
 import { SpeechRecorder } from '../services/stt';
@@ -114,6 +123,15 @@ export function ChatView({
   const [translatingId, setTranslatingId] = useState<string | null>(null);
   const [pendingTranslateMsg, setPendingTranslateMsg] =
     useState<ChatMessage | null>(null);
+  const [missionsOpen, setMissionsOpen] = useState(false);
+  const [checkedMissions, setCheckedMissions] = useState<Record<number, boolean>>(
+    {},
+  );
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [helpQuery, setHelpQuery] = useState('');
+  const [helpLoading, setHelpLoading] = useState(false);
+  const [helpResult, setHelpResult] = useState<PhraseHelpResult | null>(null);
+  const [helpError, setHelpError] = useState<string | null>(null);
 
   const recorderRef = useRef<SpeechRecorder | null>(null);
   const stopTtsRef = useRef<(() => void) | null>(null);
@@ -429,6 +447,38 @@ export function ChatView({
     }
   };
 
+  const handleRequestPhraseHelp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const q = helpQuery.trim();
+    if (!q || helpLoading) return;
+    setHelpError(null);
+    setHelpLoading(true);
+    try {
+      const result = await getPhraseHelp({
+        apiKey: settings.geminiApiKey,
+        model: 'gemini-2.5-flash-lite',
+        germanQuery: q,
+        scenario,
+      });
+      if (!mountedRef.current) return;
+      const deducted = onSpendTranslationXp(5);
+      setHelpResult(result);
+      if (deducted > 0) {
+        showNotice(`Formulierungshilfe genutzt (−${deducted} XP).`);
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setHelpError(
+          err instanceof Error
+            ? err.message
+            : 'Hilfe konnte gerade nicht geladen werden.',
+        );
+      }
+    } finally {
+      if (mountedRef.current) setHelpLoading(false);
+    }
+  };
+
   const handleStopSpeaking = () => {
     stopTtsRef.current?.();
     stopSpeaking();
@@ -480,6 +530,20 @@ export function ChatView({
             {isTextMode ? 'Schreib-Modus · 0 Limit' : `Sprach-Modus · ${usage.activeProviderLabel}`}
           </p>
         </div>
+
+        {/* "Wie sage ich...?" phrase helper button */}
+        <button
+          type="button"
+          onClick={() => {
+            setHelpOpen(true);
+            setHelpError(null);
+          }}
+          aria-label="Wie sage ich das auf Englisch?"
+          title="Wie sage ich…?"
+          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-subtle text-ink transition hover:bg-line/70 active:scale-95"
+        >
+          <HelpCircle className="h-4 w-4 text-brand" aria-hidden="true" />
+        </button>
 
         {/* Seamless Voice / Text mode switch */}
         <button
@@ -536,6 +600,69 @@ export function ChatView({
           <span>Feedback</span>
         </button>
       </header>
+
+      {/* Collapsible Scenario Missions Strip */}
+      {scenario.missions && scenario.missions.length > 0 && (
+        <div className="border-b border-line bg-card/70 px-4 py-2">
+          <button
+            type="button"
+            onClick={() => setMissionsOpen((v) => !v)}
+            aria-expanded={missionsOpen}
+            className="flex w-full items-center justify-between text-xs font-semibold text-ink"
+          >
+            <span className="flex items-center gap-1.5">
+              <Target className="h-3.5 w-3.5 text-brand" aria-hidden="true" />
+              <span>
+                Gesprächsziele ({Object.values(checkedMissions).filter(Boolean).length}/
+                {scenario.missions.length} · Bonus-XP möglich)
+              </span>
+            </span>
+            {missionsOpen ? (
+              <ChevronUp className="h-4 w-4 text-ink-muted" aria-hidden="true" />
+            ) : (
+              <ChevronDown className="h-4 w-4 text-ink-muted" aria-hidden="true" />
+            )}
+          </button>
+          {missionsOpen && (
+            <ul className="mt-2 flex flex-col gap-1.5 pb-1">
+              {scenario.missions.map((mission, idx) => {
+                const checked = Boolean(checkedMissions[idx]);
+                return (
+                  <li key={idx}>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCheckedMissions((prev) => ({
+                          ...prev,
+                          [idx]: !prev[idx],
+                        }))
+                      }
+                      className="flex w-full items-start gap-2 text-left text-xs text-ink"
+                    >
+                      <span
+                        className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
+                          checked
+                            ? 'border-success bg-success text-white'
+                            : 'border-line bg-surface'
+                        }`}
+                      >
+                        {checked && <Check className="h-3 w-3" aria-hidden="true" />}
+                      </span>
+                      <span
+                        className={
+                          checked ? 'text-ink-muted line-through' : 'text-ink'
+                        }
+                      >
+                        {mission}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      )}
 
       {/* Seamless voice fallback / 2-minute switch warning */}
       {notice && (
@@ -1028,6 +1155,122 @@ export function ChatView({
                     : 'Übersetzen'}
                 </button>
               </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* "Wie sage ich...?" Phrase Helper Modal */}
+      {helpOpen && (() => {
+        const xpInLevel = Math.max(0, progress.totalXp - progress.levelStartXp);
+        const actualHelpCost = Math.min(5, xpInLevel);
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="phrase-help-title"
+            className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-0 backdrop-blur-xs sm:items-center sm:p-4"
+          >
+            <div className="pb-safe flex w-full max-w-md flex-col gap-4 rounded-t-3xl border border-line bg-card p-5 shadow-xl sm:rounded-3xl">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <HelpCircle className="h-5 w-5 text-brand" aria-hidden="true" />
+                  <h2
+                    id="phrase-help-title"
+                    className="text-base font-bold text-ink"
+                  >
+                    Wie sage ich auf Englisch…?
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setHelpOpen(false)}
+                  aria-label="Hilfe schließen"
+                  className="flex h-9 w-9 items-center justify-center rounded-xl text-ink-muted hover:bg-subtle hover:text-ink"
+                >
+                  <X className="h-5 w-5" aria-hidden="true" />
+                </button>
+              </div>
+
+              <form onSubmit={handleRequestPhraseHelp} className="flex gap-2">
+                <input
+                  type="text"
+                  value={helpQuery}
+                  onChange={(e) => setHelpQuery(e.target.value)}
+                  placeholder="z. B. Kaution, umtauschen, ruhiges Zimmer..."
+                  className="h-11 min-w-0 flex-1 rounded-xl border border-line bg-surface px-3.5 text-sm text-ink placeholder:text-ink-muted focus:border-brand focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={!helpQuery.trim() || helpLoading}
+                  className="inline-flex h-11 shrink-0 items-center gap-1.5 rounded-xl bg-brand px-4 text-xs font-semibold text-brand-ink transition hover:bg-brand-hover disabled:opacity-50"
+                >
+                  {helpLoading && (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  )}
+                  <span>
+                    {actualHelpCost > 0 ? `−${actualHelpCost} XP` : 'Fragen'}
+                  </span>
+                </button>
+              </form>
+
+              {helpError && (
+                <p className="rounded-xl bg-danger-soft px-3 py-2 text-xs text-danger">
+                  {helpError}
+                </p>
+              )}
+
+              {helpResult && (
+                <div className="flex flex-col gap-2.5">
+                  {[
+                    { label: 'Einfach', text: helpResult.simpleEn },
+                    { label: 'Sehr natürlich', text: helpResult.naturalEn },
+                  ].map((opt) => (
+                    <div
+                      key={opt.label}
+                      className="flex flex-col gap-2 rounded-2xl border border-line bg-surface p-3.5"
+                    >
+                      <span className="text-[11px] font-semibold uppercase tracking-wide text-brand">
+                        {opt.label}
+                      </span>
+                      <p className="text-base font-bold text-ink">
+                        „{opt.text}“
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleReplay(opt.text)}
+                          className="inline-flex h-8 items-center gap-1 rounded-lg bg-brand-soft px-2.5 text-xs font-semibold text-brand"
+                        >
+                          <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Anhören</span>
+                        </button>
+                        {(isTextMode || showKeyboard) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDraftText((prev) =>
+                                prev ? `${prev} ${opt.text}` : opt.text,
+                              );
+                              setHelpOpen(false);
+                            }}
+                            className="inline-flex h-8 items-center gap-1 rounded-lg bg-subtle px-2.5 text-xs font-semibold text-ink"
+                          >
+                            <span>Übernehmen</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                  <p className="text-xs leading-relaxed text-ink-muted">
+                    {helpResult.tipDe}
+                  </p>
+                </div>
+              )}
+
+              <p className="text-[11px] text-ink-muted">
+                Jede Abfrage kostet max. 5 XP (kein Level-Abstieg möglich).
+              </p>
             </div>
           </div>
         );
