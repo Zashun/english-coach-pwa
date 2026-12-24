@@ -1,4 +1,12 @@
-import type { ChatMessage, FeedbackResult, Scenario } from '../types';
+import type {
+  CefrLevel,
+  ChatMessage,
+  FeedbackResult,
+  FeedbackScores,
+  PracticeMode,
+  Scenario,
+} from '../types';
+import { calculateSessionXp, CEFR_ORDER } from './progress';
 import { isProxyConfigured, PROXY_URL } from './proxy';
 
 export interface GeminiModelOption {
@@ -78,7 +86,13 @@ function formatGeminiError(status: number, bodyMessage?: string): Error {
 }
 
 function isRetryableOverload(status: number): boolean {
-  return status === 429 || status === 500 || status === 502 || status === 503 || status === 504;
+  return (
+    status === 429 ||
+    status === 500 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504
+  );
 }
 
 async function callGemini(
@@ -94,7 +108,6 @@ async function callGemini(
     );
   }
 
-  // Proxy handles multi-model Gemini + Groq Llama 3.3 70B fallback server-side in a single roundtrip
   if (useProxy) {
     let response: Response;
     try {
@@ -129,11 +142,7 @@ async function callGemini(
     return text;
   }
 
-  // Direct-key mode: cascade across distinct Gemini free-tier model buckets on 429/503
-  const modelsToTry = [
-    model,
-    ...FALLBACK_CASCADE.filter((m) => m !== model),
-  ];
+  const modelsToTry = [model, ...FALLBACK_CASCADE.filter((m) => m !== model)];
 
   let lastError: Error | null = null;
 
@@ -176,7 +185,9 @@ async function callGemini(
 
   throw (
     lastError ??
-    new Error('Gemini ist gerade ausgelastet. Bitte versuche es gleich noch einmal.')
+    new Error(
+      'Gemini ist gerade ausgelastet. Bitte versuche es gleich noch einmal.',
+    )
   );
 }
 
@@ -230,30 +241,63 @@ function stripJsonFences(raw: string): string {
   return trimmed;
 }
 
+function clampScore(value: unknown, fallback = 75): number {
+  const num = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(0, Math.min(100, Math.round(num)));
+}
+
+function normalizeCefr(value: unknown, overallScore: number): CefrLevel {
+  if (typeof value === 'string') {
+    const clean = value.trim().toUpperCase().replace(/\s+/g, '') as CefrLevel;
+    if (CEFR_ORDER.includes(clean)) return clean;
+  }
+  if (overallScore >= 90) return 'B2+';
+  if (overallScore >= 80) return 'B2';
+  if (overallScore >= 70) return 'B1+';
+  if (overallScore >= 58) return 'B1';
+  return 'A2';
+}
+
 export async function generateFeedback(params: {
   apiKey: string;
   model: string;
   scenario: Scenario;
   messages: ChatMessage[];
+  practiceMode: PracticeMode;
 }): Promise<FeedbackResult> {
   const transcript = params.messages
     .map((m) => `${m.role === 'assistant' ? 'Coach' : 'Lernende'}: ${m.text}`)
     .join('\n');
 
+  const userTurns = params.messages.filter((m) => m.role === 'user').length;
+  const isVoice = params.practiceMode === 'voice';
+
+  const modeCriteria = isVoice
+    ? 'Dies war eine GESPROCHENE Übung (Spracherkennung/Transkript – ignoriere fehlende Satzzeichen oder kleine Hörfehler der Transkription!). Bewerte vor allem Flüssigkeit, Natürlichkeit im gesprochenen Alltag, Reaktionsfähigkeit und verständliche Wortwahl.'
+    : 'Dies war eine SCHRIFTLICHE Übung (Text-Chat). Bewerte neben Natürlichkeit und Wortwahl auch Klarheit, Satzbau, Rechtschreibung und Groß-/Kleinschreibung freundlich mit.';
+
   const prompt = [
     `Du bist ein freundlicher, ermutigender Englisch-Coach für eine deutsche Muttersprachlerin (ca. Niveau B1).`,
     `Analysiere dieses Übungsgespräch aus dem Szenario "${params.scenario.title}" (${params.scenario.partnerRole}).`,
+    modeCriteria,
     '',
     'Gesprächsprotokoll:',
     transcript,
     '',
-    'Erstelle eine wertschätzende, konkrete Auswertung auf DEUTSCH (nur die englischen Beispielsätze auf Englisch) exakt als JSON mit diesen Feldern:',
+    'Erstelle eine wertschätzende, faire Auswertung auf DEUTSCH (nur die englischen Beispielsätze auf Englisch) exakt als JSON:',
     '1. "summary": 1–2 motivierende Sätze Gesamtfazit auf Deutsch.',
-    '2. "strengths": Array aus 2–3 kurzen Strings, was richtig gut lief (auf Deutsch, mit Bezug auf das Gesagte).',
-    '3. "naturalPhrases": Array aus 2–3 Objekten mit {"insteadOf": "...", "sayRather": "...", "explanationDe": "..."} ("Statt X sagt man eher Y"). Beziehe dich direkt auf Sätze der Lernenden.',
-    '4. "corrections": Array aus 0–4 Objekten mit {"original": "...", "corrected": "...", "explanationDe": "..."} für konkrete Grammatik- oder Wortwahl-Korrekturen. Wenn kaum Fehler gemacht wurden, zeige nur 1 hilfreichen Feinschliff oder ein leeres Array [].',
+    '2. "strengths": Array aus 2–3 kurzen Strings, was richtig gut lief.',
+    '3. "naturalPhrases": Array aus 2–3 Objekten {"insteadOf": "...", "sayRather": "...", "explanationDe": "..."} ("Statt X sagt man eher Y").',
+    '4. "corrections": Array aus 0–4 Objekten {"original": "...", "corrected": "...", "explanationDe": "..."} für konkrete Grammatik- oder Wortwahl-Korrekturen (oder [] wenn kaum Fehler).',
+    '5. "scores": Objekt mit fairen, realistischen Punkten 0–100 (typische gute B1-Leistung liegt bei 70–85, B2 bei 82–92):',
+    '   - "naturalness": Natürlichkeit & Alltags-Klang',
+    '   - "grammarVocab": Grammatik & Wortwahl',
+    `   - "fluency": ${isVoice ? 'Gesprächsfluss & Reaktionsfreude' : 'Ausdruck & Klarheit'}`,
+    '   - "overall": Gesamtwert 0–100',
+    '6. "estimatedCefr": Einer der exakten Werte "A2", "B1", "B1+", "B2", "B2+" oder "C1".',
     '',
-    'Wichtig: Formuliere alle Erklärungen klar, freundlich, ohne Fachjargon und auf Deutsch. Keine übermäßige Strenge!',
+    'Wichtig: Formuliere alle Erklärungen klar, freundlich, ohne Fachjargon und auf Deutsch.',
   ].join('\n');
 
   const schema = {
@@ -288,14 +332,35 @@ export async function generateFeedback(params: {
           required: ['original', 'corrected', 'explanationDe'],
         },
       },
+      scores: {
+        type: 'OBJECT',
+        properties: {
+          overall: { type: 'NUMBER' },
+          naturalness: { type: 'NUMBER' },
+          grammarVocab: { type: 'NUMBER' },
+          fluency: { type: 'NUMBER' },
+        },
+        required: ['overall', 'naturalness', 'grammarVocab', 'fluency'],
+      },
+      estimatedCefr: {
+        type: 'STRING',
+        enum: CEFR_ORDER,
+      },
     },
-    required: ['summary', 'strengths', 'naturalPhrases', 'corrections'],
+    required: [
+      'summary',
+      'strengths',
+      'naturalPhrases',
+      'corrections',
+      'scores',
+      'estimatedCefr',
+    ],
   };
 
   const raw = await callGemini(params.apiKey, params.model, {
     contents: [{ role: 'user', parts: [{ text: prompt }] }],
     generationConfig: {
-      temperature: 0.4,
+      temperature: 0.35,
       responseMimeType: 'application/json',
       responseSchema: schema,
     },
@@ -309,6 +374,28 @@ export async function generateFeedback(params: {
       'Das Feedback konnte nicht gelesen werden. Bitte versuche es noch einmal.',
     );
   }
+
+  const naturalness = clampScore(parsed.scores?.naturalness, 76);
+  const grammarVocab = clampScore(parsed.scores?.grammarVocab, 74);
+  const fluency = clampScore(parsed.scores?.fluency, 78);
+  const overall = clampScore(
+    parsed.scores?.overall,
+    Math.round((naturalness + grammarVocab + fluency) / 3),
+  );
+
+  const scores: FeedbackScores = {
+    overall,
+    naturalness,
+    grammarVocab,
+    fluency,
+  };
+
+  const estimatedCefr = normalizeCefr(parsed.estimatedCefr, overall);
+  const xpEarned = calculateSessionXp({
+    mode: params.practiceMode,
+    userTurns,
+    overallScore: overall,
+  });
 
   return {
     summary:
@@ -338,7 +425,95 @@ export async function generateFeedback(params: {
             typeof c.explanationDe === 'string',
         )
       : [],
+    scores,
+    estimatedCefr,
+    xpEarned,
   };
+}
+
+export interface CustomScenarioDraft {
+  partnerRole: string;
+  systemPrompt: string;
+  openingLine: string;
+  tipDe: string;
+}
+
+export async function generateCustomScenarioDraft(params: {
+  apiKey: string;
+  model: string;
+  title: string;
+  descriptionDe: string;
+  partnerRoleDe: string;
+  level: string;
+}): Promise<CustomScenarioDraft> {
+  const fallback: CustomScenarioDraft = {
+    partnerRole: params.partnerRoleDe.trim() || 'Friendly English-speaking partner',
+    systemPrompt: `You are playing the role of "${params.partnerRoleDe.trim() || 'a friendly conversation partner'}" in this everyday scenario: "${params.title}". Context (German): ${params.descriptionDe}. Target level: ${params.level}. Stay warmly in character and keep the conversation flowing naturally.`,
+    openingLine:
+      "Hello! Lovely to talk with you today. How can I help you get started?",
+    tipDe: 'Tipp: Sprich einfach frei drauflos – Feedback bekommst du danach auf Deutsch.',
+  };
+
+  if (!params.apiKey.trim() && !isProxyConfigured()) {
+    return fallback;
+  }
+
+  const prompt = [
+    'Erstelle ein realistisches Englisch-Rollenspiel-Szenario für eine deutsche Muttersprachlerin.',
+    `Titel: ${params.title}`,
+    `Situation (Deutsch): ${params.descriptionDe}`,
+    `Rolle des Gesprächspartners: ${params.partnerRoleDe || 'Freundliche Person in dieser Situation'}`,
+    `Ziel-Niveau: ${params.level}`,
+    '',
+    'Gib exakt ein JSON-Objekt mit diesen Feldern zurück:',
+    '- "partnerRole": kurze englische Rollenbeschreibung (max. 8 Wörter)',
+    '- "systemPrompt": englischer System-Prompt (2–3 Sätze, mit natürlichem Vornamen für die Rolle)',
+    '- "openingLine": ein sehr natürlicher, freundlicher englischer Eröffnungssatz (1–2 Sätze, reiner Sprechtext)',
+    '- "tipDe": 1 kurzer, hilfreicher Formulierungstipp auf Deutsch (mit englischem Phrasenbeispiel)',
+  ].join('\n');
+
+  const schema = {
+    type: 'OBJECT',
+    properties: {
+      partnerRole: { type: 'STRING' },
+      systemPrompt: { type: 'STRING' },
+      openingLine: { type: 'STRING' },
+      tipDe: { type: 'STRING' },
+    },
+    required: ['partnerRole', 'systemPrompt', 'openingLine', 'tipDe'],
+  };
+
+  try {
+    const raw = await callGemini(params.apiKey, params.model, {
+      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      generationConfig: {
+        temperature: 0.6,
+        responseMimeType: 'application/json',
+        responseSchema: schema,
+      },
+    });
+    const parsed = JSON.parse(stripJsonFences(raw)) as Partial<CustomScenarioDraft>;
+    return {
+      partnerRole:
+        typeof parsed.partnerRole === 'string' && parsed.partnerRole.trim()
+          ? parsed.partnerRole.trim()
+          : fallback.partnerRole,
+      systemPrompt:
+        typeof parsed.systemPrompt === 'string' && parsed.systemPrompt.trim()
+          ? parsed.systemPrompt.trim()
+          : fallback.systemPrompt,
+      openingLine:
+        typeof parsed.openingLine === 'string' && parsed.openingLine.trim()
+          ? parsed.openingLine.trim()
+          : fallback.openingLine,
+      tipDe:
+        typeof parsed.tipDe === 'string' && parsed.tipDe.trim()
+          ? parsed.tipDe.trim()
+          : fallback.tipDe,
+    };
+  } catch {
+    return fallback;
+  }
 }
 
 export async function testGeminiConnection(

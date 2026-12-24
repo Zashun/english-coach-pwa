@@ -6,6 +6,11 @@ import type {
   TtsProvider,
 } from '../types';
 import { isProxyConfigured, PROXY_URL } from './proxy';
+import {
+  markTtsProviderExhausted,
+  recordGeminiTtsUsage,
+  recordGroqTtsUsage,
+} from './usage';
 
 export interface VoiceChoice<T extends string> {
   id: T;
@@ -132,6 +137,9 @@ function recordProviderCooldown(
   err: TtsProviderError,
 ): void {
   if (!err.isQuota) return;
+  if (err.quotaScope === 'day') {
+    markTtsProviderExhausted(provider);
+  }
   const duration =
     err.retryAfterMs > 0
       ? err.retryAfterMs
@@ -800,6 +808,13 @@ async function playWithGroq(
   }
 
   if (blobs.length === chunks.length) {
+    const totalChars = chunks.reduce((sum, c) => sum + c.length, 0);
+    const { shouldWarnSwitch } = recordGroqTtsUsage(totalChars, chunks.length);
+    if (shouldWarnSwitch) {
+      options.onNotice?.(
+        'Hinweis: In ca. 2 Min. wechselt die Stimme automatisch von Groq zu Google Gemini.',
+      );
+    }
     await saveBlobsToCache(cacheKey, blobs);
   }
 }
@@ -823,6 +838,12 @@ async function playWithGemini(
       signal,
     );
     if (sessionId !== activeSessionId) return;
+    const { shouldWarnSwitch } = recordGeminiTtsUsage();
+    if (shouldWarnSwitch) {
+      options.onNotice?.(
+        'Hinweis: In ca. 2 Min. wechselt die Stimme automatisch von Google Gemini zu Groq.',
+      );
+    }
     urls = await saveBlobsToCache(cacheKey, [blob]);
   }
 

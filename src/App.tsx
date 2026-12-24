@@ -1,30 +1,43 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Bookmark, MessageCircle, Settings } from 'lucide-react';
-import { getScenarioById } from './data/scenarios';
+import { findScenarioById } from './data/scenarios';
 import { useTheme } from './hooks/useTheme';
 import { generateFeedback } from './services/gemini';
+import { computeProgressStats } from './services/progress';
 import {
   addPhrase,
   clearAllSessions,
+  loadCustomScenarios,
   loadPhrases,
   loadSessions,
   loadSettings,
+  removeCustomScenario,
   removePhrase,
   removeSession,
   saveSettings,
   togglePhraseMastered,
+  upsertCustomScenario,
   upsertSession,
 } from './services/storage';
+import {
+  addPracticeSeconds,
+  computeUsageSummary,
+  loadDailyUsage,
+  USAGE_CHANGED_EVENT,
+} from './services/usage';
 import type {
   AppSettings,
   ChatMessage,
+  DailyUsage,
   FeedbackResult,
+  PracticeMode,
   SavedPhrase,
   Scenario,
   SessionRecord,
   TabId,
 } from './types';
 import { ChatView } from './components/ChatView';
+import { CustomScenarioModal } from './components/CustomScenarioModal';
 import { FeedbackView } from './components/FeedbackView';
 import { HomeView } from './components/HomeView';
 import { PhrasebookView } from './components/PhrasebookView';
@@ -32,12 +45,17 @@ import { SettingsView } from './components/SettingsView';
 
 type Mode = 'tabs' | 'chat' | 'feedback';
 
-function createSession(scenario: Scenario): SessionRecord {
+function createSession(
+  scenario: Scenario,
+  practiceMode: PracticeMode,
+): SessionRecord {
   return {
     id: `s-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     scenarioId: scenario.id,
     scenarioTitle: scenario.title,
     createdAt: Date.now(),
+    practiceMode,
+    durationSeconds: 0,
     messages: [
       {
         id: `a-${Date.now()}`,
@@ -54,14 +72,38 @@ export function App() {
 
   const [tab, setTab] = useState<TabId>('home');
   const [mode, setMode] = useState<Mode>('tabs');
+  const [practiceMode, setPracticeMode] = useState<PracticeMode>('voice');
 
   const [settings, setSettings] = useState<AppSettings>(loadSettings);
   const [phrases, setPhrases] = useState<SavedPhrase[]>(loadPhrases);
   const [sessions, setSessions] = useState<SessionRecord[]>(loadSessions);
+  const [customScenarios, setCustomScenarios] =
+    useState<Scenario[]>(loadCustomScenarios);
+  const [dailyUsage, setDailyUsage] = useState<DailyUsage>(loadDailyUsage);
 
   const [activeSession, setActiveSession] = useState<SessionRecord | null>(null);
   const [feedbackLoading, setFeedbackLoading] = useState(false);
   const [feedbackError, setFeedbackError] = useState<string | null>(null);
+
+  const [scenarioModalOpen, setScenarioModalOpen] = useState(false);
+  const [editingScenario, setEditingScenario] = useState<Scenario | null>(null);
+
+  // Keep daily usage synced whenever TTS or session timers update it
+  useEffect(() => {
+    const sync = () => setDailyUsage(loadDailyUsage());
+    window.addEventListener(USAGE_CHANGED_EVENT, sync);
+    window.addEventListener('storage', sync);
+    return () => {
+      window.removeEventListener(USAGE_CHANGED_EVENT, sync);
+      window.removeEventListener('storage', sync);
+    };
+  }, []);
+
+  const progress = useMemo(() => computeProgressStats(sessions), [sessions]);
+  const usageSummary = useMemo(
+    () => computeUsageSummary(dailyUsage, settings.ttsProvider),
+    [dailyUsage, settings.ttsProvider],
+  );
 
   const handleUpdateSettings = useCallback((partial: Partial<AppSettings>) => {
     setSettings((prev) => {
@@ -71,13 +113,39 @@ export function App() {
     });
   }, []);
 
-  const handleStartScenario = useCallback((scenario: Scenario) => {
-    const fresh = createSession(scenario);
-    setActiveSession(fresh);
-    setFeedbackError(null);
-    setFeedbackLoading(false);
-    setMode('chat');
+  const handleStartScenario = useCallback(
+    (scenario: Scenario) => {
+      const fresh = createSession(scenario, practiceMode);
+      setActiveSession(fresh);
+      setFeedbackError(null);
+      setFeedbackLoading(false);
+      setMode('chat');
+    },
+    [practiceMode],
+  );
+
+  const handleChangeSessionMode = useCallback((nextMode: PracticeMode) => {
+    setPracticeMode(nextMode);
+    setActiveSession((prev) => {
+      if (!prev) return prev;
+      return { ...prev, practiceMode: nextMode };
+    });
   }, []);
+
+  const handleDurationTick = useCallback(
+    (deltaSeconds: number) => {
+      const activeMode = activeSession?.practiceMode ?? practiceMode;
+      addPracticeSeconds(activeMode, deltaSeconds);
+      setActiveSession((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          durationSeconds: (prev.durationSeconds ?? 0) + deltaSeconds,
+        };
+      });
+    },
+    [activeSession?.practiceMode, practiceMode],
+  );
 
   const handleMessagesChange = useCallback((messages: ChatMessage[]) => {
     setActiveSession((prev) => {
@@ -95,15 +163,21 @@ export function App() {
     async (session: SessionRecord) => {
       setFeedbackLoading(true);
       setFeedbackError(null);
-      const scenario = getScenarioById(session.scenarioId);
+      const scenario = findScenarioById(session.scenarioId, customScenarios);
+      const sessionMode: PracticeMode = session.practiceMode ?? 'voice';
       try {
         const result: FeedbackResult = await generateFeedback({
           apiKey: settings.geminiApiKey,
           model: settings.geminiModel,
           scenario,
           messages: session.messages,
+          practiceMode: sessionMode,
         });
-        const updated: SessionRecord = { ...session, feedback: result };
+        const updated: SessionRecord = {
+          ...session,
+          practiceMode: sessionMode,
+          feedback: result,
+        };
         setActiveSession(updated);
         setSessions(upsertSession(updated));
       } catch (err) {
@@ -116,7 +190,7 @@ export function App() {
         setFeedbackLoading(false);
       }
     },
-    [settings.geminiApiKey, settings.geminiModel],
+    [customScenarios, settings.geminiApiKey, settings.geminiModel],
   );
 
   const handleRequestFeedback = useCallback(() => {
@@ -150,6 +224,16 @@ export function App() {
     [],
   );
 
+  const handleSaveCustomScenario = useCallback((scenario: Scenario) => {
+    setCustomScenarios(upsertCustomScenario(scenario));
+    setScenarioModalOpen(false);
+    setEditingScenario(null);
+  }, []);
+
+  const handleDeleteCustomScenario = useCallback((id: string) => {
+    setCustomScenarios(removeCustomScenario(id));
+  }, []);
+
   const handleGoHome = useCallback(() => {
     setMode('tabs');
     setTab('home');
@@ -163,12 +247,16 @@ export function App() {
   }, []);
 
   if (mode === 'chat' && activeSession) {
-    const scenario = getScenarioById(activeSession.scenarioId);
+    const scenario = findScenarioById(activeSession.scenarioId, customScenarios);
     return (
       <ChatView
         scenario={scenario}
         messages={activeSession.messages}
         settings={settings}
+        practiceMode={activeSession.practiceMode ?? practiceMode}
+        usage={usageSummary}
+        onChangePracticeMode={handleChangeSessionMode}
+        onDurationTick={handleDurationTick}
         onMessagesChange={handleMessagesChange}
         onRequestFeedback={handleRequestFeedback}
         onBack={handleGoHome}
@@ -178,11 +266,12 @@ export function App() {
   }
 
   if (mode === 'feedback' && activeSession) {
-    const scenario = getScenarioById(activeSession.scenarioId);
+    const scenario = findScenarioById(activeSession.scenarioId, customScenarios);
     return (
       <FeedbackView
         scenario={scenario}
         messages={activeSession.messages}
+        practiceMode={activeSession.practiceMode ?? 'voice'}
         feedback={activeSession.feedback ?? null}
         loading={feedbackLoading}
         error={feedbackError}
@@ -196,7 +285,11 @@ export function App() {
     );
   }
 
-  const navItems: Array<{ id: TabId; label: string; icon: typeof MessageCircle }> = [
+  const navItems: Array<{
+    id: TabId;
+    label: string;
+    icon: typeof MessageCircle;
+  }> = [
     { id: 'home', label: 'Üben', icon: MessageCircle },
     { id: 'phrasebook', label: 'Merkliste', icon: Bookmark },
     { id: 'settings', label: 'Einstellungen', icon: Settings },
@@ -208,10 +301,22 @@ export function App() {
         {tab === 'home' && (
           <HomeView
             hasGeminiKey={settings.geminiApiKey.trim().length > 0}
-            hasGroqKey={settings.groqApiKey.trim().length > 0}
-            sessionCount={sessions.length}
             phraseCount={phrases.length}
+            customScenarios={customScenarios}
+            practiceMode={practiceMode}
+            progress={progress}
+            usage={usageSummary}
+            onChangePracticeMode={setPracticeMode}
             onSelectScenario={handleStartScenario}
+            onOpenCreateScenario={() => {
+              setEditingScenario(null);
+              setScenarioModalOpen(true);
+            }}
+            onEditCustomScenario={(scenario) => {
+              setEditingScenario(scenario);
+              setScenarioModalOpen(true);
+            }}
+            onDeleteCustomScenario={handleDeleteCustomScenario}
             onOpenSettings={() => setTab('settings')}
             onOpenPhrasebook={() => setTab('phrasebook')}
           />
@@ -241,6 +346,18 @@ export function App() {
           />
         )}
       </main>
+
+      {scenarioModalOpen && (
+        <CustomScenarioModal
+          settings={settings}
+          editing={editingScenario}
+          onSave={handleSaveCustomScenario}
+          onClose={() => {
+            setScenarioModalOpen(false);
+            setEditingScenario(null);
+          }}
+        />
+      )}
 
       <nav
         aria-label="Hauptnavigation"

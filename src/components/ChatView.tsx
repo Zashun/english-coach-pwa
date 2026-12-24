@@ -15,7 +15,14 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import type { AppSettings, ChatMessage, Scenario, VoiceStatus } from '../types';
+import type {
+  AppSettings,
+  ChatMessage,
+  PracticeMode,
+  Scenario,
+  UsageSummary,
+  VoiceStatus,
+} from '../types';
 import { sendConversationTurn } from '../services/gemini';
 import { isProxyConfigured } from '../services/proxy';
 import { SpeechRecorder } from '../services/stt';
@@ -30,6 +37,10 @@ interface ChatViewProps {
   scenario: Scenario;
   messages: ChatMessage[];
   settings: AppSettings;
+  practiceMode: PracticeMode;
+  usage: UsageSummary;
+  onChangePracticeMode: (mode: PracticeMode) => void;
+  onDurationTick: (deltaSeconds: number) => void;
   onMessagesChange: (messages: ChatMessage[]) => void;
   onRequestFeedback: () => void;
   onBack: () => void;
@@ -67,14 +78,20 @@ export function ChatView({
   scenario,
   messages,
   settings,
+  practiceMode,
+  usage,
+  onChangePracticeMode,
+  onDurationTick,
   onMessagesChange,
   onRequestFeedback,
   onBack,
   onOpenSettings,
 }: ChatViewProps) {
+  const isTextMode = practiceMode === 'text';
+
   const [status, setStatus] = useState<VoiceStatus>('idle');
   const [showTranscript, setShowTranscript] = useState<boolean>(
-    settings.showTranscriptByDefault,
+    isTextMode || settings.showTranscriptByDefault,
   );
   const [showKeyboard, setShowKeyboard] = useState(false);
   const [draftText, setDraftText] = useState('');
@@ -90,8 +107,10 @@ export function ChatView({
   const messagesRef = useRef<ChatMessage[]>(messages);
   const hasAutoPlayedRef = useRef(false);
   const mountedRef = useRef(true);
+  const onDurationTickRef = useRef(onDurationTick);
 
   messagesRef.current = messages;
+  onDurationTickRef.current = onDurationTick;
 
   const userMessageCount = messages.filter((m) => m.role === 'user').length;
   const lastAssistantMessage = [...messages]
@@ -109,7 +128,7 @@ export function ChatView({
         setNotice(null);
       }
       noticeTimerRef.current = null;
-    }, 6500);
+    }, 8000);
   }, []);
 
   const playVoice = useCallback(
@@ -144,12 +163,38 @@ export function ChatView({
     [settings, showNotice],
   );
 
-  // Auto-speak the opening greeting once when entering a fresh chat
+  // Track active practice seconds every 5s while tab is visible
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        onDurationTickRef.current(5);
+      }
+    }, 5000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  // Ensure transcript is visible whenever switching into text mode
+  useEffect(() => {
+    if (isTextMode) {
+      setShowTranscript(true);
+      recorderRef.current?.cancel();
+      stopTtsRef.current?.();
+      stopSpeaking();
+      setStatus((prev) =>
+        prev === 'listening' || prev === 'speaking' || prev === 'loading-audio'
+          ? 'idle'
+          : prev,
+      );
+    }
+  }, [isTextMode]);
+
+  // Auto-speak opening greeting once when entering a fresh voice chat
   useEffect(() => {
     mountedRef.current = true;
     recorderRef.current = new SpeechRecorder();
 
     if (
+      !isTextMode &&
       !hasAutoPlayedRef.current &&
       settings.autoSpeak &&
       messages.length === 1 &&
@@ -172,10 +217,10 @@ export function ChatView({
   }, []);
 
   useEffect(() => {
-    if (showTranscript) {
+    if (showTranscript || isTextMode) {
       messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
-  }, [messages, interimText, showTranscript]);
+  }, [messages, interimText, showTranscript, isTextMode]);
 
   const submitUserText = useCallback(
     async (rawText: string) => {
@@ -223,7 +268,7 @@ export function ChatView({
         };
         onMessagesChange([...updated, assistantMsg]);
 
-        if (settings.autoSpeak) {
+        if (!isTextMode && settings.autoSpeak) {
           playVoice(replyText);
         } else {
           setStatus('idle');
@@ -240,6 +285,7 @@ export function ChatView({
       }
     },
     [
+      isTextMode,
       onMessagesChange,
       playVoice,
       scenario,
@@ -279,7 +325,6 @@ export function ChatView({
       return;
     }
 
-    // Stop active speech output before opening the mic
     stopTtsRef.current?.();
     stopSpeaking();
     setError(null);
@@ -311,11 +356,13 @@ export function ChatView({
 
   const handleSendDraft = async (event: React.FormEvent) => {
     event.preventDefault();
-    primeAudioPlayback();
     const text = draftText.trim();
     if (!text || status === 'thinking' || status === 'transcribing') return;
-    stopTtsRef.current?.();
-    stopSpeaking();
+    if (!isTextMode) {
+      primeAudioPlayback();
+      stopTtsRef.current?.();
+      stopSpeaking();
+    }
     setDraftText('');
     await submitUserText(text);
   };
@@ -349,61 +396,91 @@ export function ChatView({
   const isBusy = status === 'transcribing' || status === 'thinking';
   const isSpeakingOrLoading =
     status === 'speaking' || status === 'loading-audio';
-  const usingGroq = settings.groqApiKey.trim().length > 0 || isProxyConfigured();
+
+  const voiceBadgeText =
+    settings.ttsProvider === 'browser'
+      ? 'Browser'
+      : `~${usage.totalRemainingAiMin} Min.`;
 
   return (
     <div className="mx-auto flex h-dvh w-full max-w-2xl flex-col bg-surface">
       {/* Top Bar */}
-      <header className="pt-safe sticky top-0 z-10 flex items-center justify-between gap-2 border-b border-line bg-card/95 px-3 py-2.5 backdrop-blur">
+      <header className="pt-safe sticky top-0 z-10 flex items-center justify-between gap-1.5 border-b border-line bg-card/95 px-2.5 py-2.5 backdrop-blur">
         <button
           type="button"
           onClick={handleBack}
           aria-label="Zurück zur Szenario-Auswahl"
-          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-ink transition hover:bg-subtle active:scale-95"
+          className="flex h-11 w-10 shrink-0 items-center justify-center rounded-xl text-ink transition hover:bg-subtle active:scale-95"
         >
           <ArrowLeft className="h-5 w-5" aria-hidden="true" />
         </button>
 
         <div className="min-w-0 flex-1">
-          <h1 className="truncate text-base font-semibold text-ink">
+          <h1 className="truncate text-sm font-semibold text-ink sm:text-base">
             {scenario.title}
           </h1>
-          <p className="truncate text-xs text-ink-muted">{scenario.subtitle}</p>
+          <p className="truncate text-[11px] text-ink-muted">
+            {isTextMode ? 'Schreib-Modus · 0 Limit' : `Sprach-Modus · ${usage.activeProviderLabel}`}
+          </p>
         </div>
 
+        {/* Seamless Voice / Text mode switch */}
         <button
           type="button"
-          onClick={() => setShowTranscript((prev) => !prev)}
-          aria-pressed={showTranscript}
+          onClick={() => onChangePracticeMode(isTextMode ? 'voice' : 'text')}
           aria-label={
-            showTranscript ? 'Transkript ausblenden' : 'Transkript anzeigen'
+            isTextMode
+              ? 'Zu Sprach-Modus wechseln'
+              : 'Zu Schreib-Modus wechseln'
           }
-          className={`flex h-11 items-center gap-1.5 rounded-xl px-3 text-sm font-medium transition active:scale-95 ${
-            showTranscript
-              ? 'bg-brand-soft text-brand'
-              : 'bg-subtle text-ink hover:bg-line/60'
-          }`}
+          title={
+            isTextMode
+              ? 'Zu Sprach-Modus wechseln'
+              : 'Zu Schreib-Modus wechseln'
+          }
+          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-subtle text-ink transition hover:bg-line/70 active:scale-95"
         >
-          {showTranscript ? (
-            <Eye className="h-4 w-4" aria-hidden="true" />
+          {isTextMode ? (
+            <Mic className="h-4 w-4 text-brand" aria-hidden="true" />
           ) : (
-            <EyeOff className="h-4 w-4" aria-hidden="true" />
+            <Keyboard className="h-4 w-4 text-brand" aria-hidden="true" />
           )}
-          <span className="hidden sm:inline">Text</span>
         </button>
+
+        {!isTextMode && (
+          <button
+            type="button"
+            onClick={() => setShowTranscript((prev) => !prev)}
+            aria-pressed={showTranscript}
+            aria-label={
+              showTranscript ? 'Transkript ausblenden' : 'Transkript anzeigen'
+            }
+            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition active:scale-95 ${
+              showTranscript
+                ? 'bg-brand-soft text-brand'
+                : 'bg-subtle text-ink hover:bg-line/60'
+            }`}
+          >
+            {showTranscript ? (
+              <Eye className="h-4 w-4" aria-hidden="true" />
+            ) : (
+              <EyeOff className="h-4 w-4" aria-hidden="true" />
+            )}
+          </button>
+        )}
 
         <button
           type="button"
           onClick={handleFinish}
           disabled={userMessageCount === 0 || isBusy}
-          className="flex h-11 shrink-0 items-center gap-1.5 rounded-xl bg-brand px-3.5 text-sm font-semibold text-brand-ink transition hover:bg-brand-hover active:scale-95 disabled:cursor-not-allowed disabled:opacity-45"
+          className="flex h-10 shrink-0 items-center gap-1 rounded-xl bg-brand px-3 text-xs font-semibold text-brand-ink transition hover:bg-brand-hover active:scale-95 disabled:cursor-not-allowed disabled:opacity-45 sm:text-sm"
         >
           <Sparkles className="h-4 w-4" aria-hidden="true" />
           <span>Feedback</span>
         </button>
       </header>
 
-      {/* Seamless voice fallback notice */}
+      {/* Seamless voice fallback / 2-minute switch warning */}
       {notice && (
         <div
           role="status"
@@ -455,11 +532,10 @@ export function ChatView({
         </div>
       )}
 
-      {/* Main Content: Listening-first OR Transcript */}
+      {/* Main Content */}
       <main className="flex flex-1 flex-col overflow-y-auto px-4 py-4">
-        {!showTranscript ? (
+        {!isTextMode && !showTranscript ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-6 py-4 text-center">
-            {/* Calm visual voice indicator */}
             <div className="relative flex h-36 w-36 items-center justify-center">
               {(status === 'listening' || status === 'speaking') && (
                 <span
@@ -554,7 +630,7 @@ export function ChatView({
               </button>
             </div>
 
-            {messages.length <= 1 && (
+            {messages.length <= 1 && scenario.tipDe && (
               <p className="max-w-xs rounded-2xl border border-line bg-card/70 px-4 py-3 text-xs leading-relaxed text-ink-muted">
                 {scenario.tipDe}
               </p>
@@ -562,6 +638,12 @@ export function ChatView({
           </div>
         ) : (
           <div className="flex flex-col gap-3">
+            {messages.length <= 1 && scenario.tipDe && (
+              <p className="rounded-2xl border border-line bg-card/70 px-4 py-3 text-xs leading-relaxed text-ink-muted">
+                {scenario.tipDe}
+              </p>
+            )}
+
             {messages.map((msg) => {
               const isCoach = msg.role === 'assistant';
               return (
@@ -623,103 +705,147 @@ export function ChatView({
         )}
       </main>
 
-      {/* Bottom Voice Control Dock */}
+      {/* Bottom Dock: Text composer OR Voice Push-to-Talk */}
       <footer className="pb-safe border-t border-line bg-card px-4 pt-3 pb-4">
-        {showKeyboard && (
-          <form
-            onSubmit={handleSendDraft}
-            className="mb-3 flex items-center gap-2"
-          >
-            <input
-              type="text"
-              value={draftText}
-              onChange={(e) => setDraftText(e.target.value)}
-              placeholder="Oder hier auf Englisch eintippen..."
-              className="h-12 flex-1 rounded-2xl border border-line bg-surface px-4 text-base text-ink placeholder:text-ink-muted focus:border-brand focus:outline-none"
-              disabled={isBusy}
-            />
-            <button
-              type="submit"
-              disabled={!draftText.trim() || isBusy}
-              aria-label="Nachricht senden"
-              className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-brand text-brand-ink transition hover:bg-brand-hover active:scale-95 disabled:opacity-45"
-            >
-              <Send className="h-5 w-5" aria-hidden="true" />
-            </button>
-          </form>
-        )}
-
-        <div className="flex items-center justify-between gap-3">
-          {/* Left slot: engine label */}
-          <div className="flex w-20 flex-col items-start">
-            <span className="text-[11px] font-medium text-ink-muted">
-              {usingGroq ? 'Groq' : 'Browser'}
-            </span>
-            <span
-              className="text-xs font-semibold text-ink"
-              aria-live="polite"
-            >
-              {statusInfo.label}
-            </span>
-          </div>
-
-          {/* Center: Large Push-to-Talk button */}
-          <div className="relative flex items-center justify-center">
-            {status === 'listening' && (
-              <span
-                aria-hidden="true"
-                className="animate-pulse-ring absolute h-24 w-24 rounded-full bg-danger/30"
+        {isTextMode ? (
+          <div className="flex flex-col gap-2">
+            <form onSubmit={handleSendDraft} className="flex items-end gap-2">
+              <textarea
+                value={draftText}
+                onChange={(e) => setDraftText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    void handleSendDraft(e);
+                  }
+                }}
+                rows={2}
+                placeholder="Schreibe deine Antwort auf Englisch..."
+                className="max-h-32 flex-1 resize-none rounded-2xl border border-line bg-surface px-4 py-2.5 text-base leading-snug text-ink placeholder:text-ink-muted focus:border-brand focus:outline-none"
+                disabled={isBusy}
               />
+              <button
+                type="submit"
+                disabled={!draftText.trim() || isBusy}
+                aria-label="Nachricht senden"
+                className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-brand text-brand-ink transition hover:bg-brand-hover active:scale-95 disabled:opacity-45"
+              >
+                {isBusy ? (
+                  <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Send className="h-5 w-5" aria-hidden="true" />
+                )}
+              </button>
+            </form>
+            <p className="text-center text-[11px] text-ink-muted">
+              Schreib-Modus · verbraucht kein Stimmen-Tageslimit
+            </p>
+          </div>
+        ) : (
+          <>
+            {showKeyboard && (
+              <form
+                onSubmit={handleSendDraft}
+                className="mb-3 flex items-center gap-2"
+              >
+                <input
+                  type="text"
+                  value={draftText}
+                  onChange={(e) => setDraftText(e.target.value)}
+                  placeholder="Oder kurz auf Englisch eintippen..."
+                  className="h-12 flex-1 rounded-2xl border border-line bg-surface px-4 text-base text-ink placeholder:text-ink-muted focus:border-brand focus:outline-none"
+                  disabled={isBusy}
+                />
+                <button
+                  type="submit"
+                  disabled={!draftText.trim() || isBusy}
+                  aria-label="Nachricht senden"
+                  className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-brand text-brand-ink transition hover:bg-brand-hover active:scale-95 disabled:opacity-45"
+                >
+                  <Send className="h-5 w-5" aria-hidden="true" />
+                </button>
+              </form>
             )}
-            <button
-              type="button"
-              onClick={handleToggleRecording}
-              disabled={isBusy}
-              aria-label={
-                status === 'listening'
-                  ? 'Aufnahme stoppen und senden'
-                  : 'Aufnahme starten'
-              }
-              aria-pressed={status === 'listening'}
-              className={`relative flex h-24 w-24 items-center justify-center rounded-full shadow-md transition active:scale-95 disabled:cursor-not-allowed disabled:opacity-70 ${
-                status === 'listening'
-                  ? 'bg-danger text-white hover:opacity-95'
-                  : 'bg-brand text-brand-ink hover:bg-brand-hover'
-              }`}
-            >
-              {isBusy ? (
-                <Loader2 className="h-9 w-9 animate-spin" aria-hidden="true" />
-              ) : status === 'listening' ? (
-                <Square className="h-8 w-8 fill-current" aria-hidden="true" />
-              ) : (
-                <Mic className="h-10 w-10" aria-hidden="true" />
-              )}
-            </button>
-          </div>
 
-          {/* Right slot: keyboard fallback toggle */}
-          <div className="flex w-20 justify-end">
-            <button
-              type="button"
-              onClick={() => setShowKeyboard((prev) => !prev)}
-              aria-pressed={showKeyboard}
-              aria-label="Texteingabe umschalten"
-              className={`flex h-12 w-12 items-center justify-center rounded-2xl transition active:scale-95 ${
-                showKeyboard
-                  ? 'bg-brand-soft text-brand'
-                  : 'bg-subtle text-ink-muted hover:text-ink'
-              }`}
-            >
-              <Keyboard className="h-5 w-5" aria-hidden="true" />
-            </button>
-          </div>
-        </div>
+            <div className="flex items-center justify-between gap-3">
+              {/* Left slot: remaining voice quota */}
+              <div className="flex w-20 flex-col items-start">
+                <span className="text-[11px] font-medium text-ink-muted">
+                  KI-Rest
+                </span>
+                <span
+                  className="text-xs font-semibold text-ink"
+                  aria-live="polite"
+                >
+                  {voiceBadgeText}
+                </span>
+              </div>
 
-        <p className="mt-2.5 text-center text-xs text-ink-muted">
-          {status === 'listening'
-            ? 'Tippe auf Stopp, wenn du fertig bist'
-            : 'Tippen zum Sprechen · Tippen zum Stoppen'}
-        </p>
+              {/* Center: Large Push-to-Talk button */}
+              <div className="relative flex items-center justify-center">
+                {status === 'listening' && (
+                  <span
+                    aria-hidden="true"
+                    className="animate-pulse-ring absolute h-24 w-24 rounded-full bg-danger/30"
+                  />
+                )}
+                <button
+                  type="button"
+                  onClick={handleToggleRecording}
+                  disabled={isBusy}
+                  aria-label={
+                    status === 'listening'
+                      ? 'Aufnahme stoppen und senden'
+                      : 'Aufnahme starten'
+                  }
+                  aria-pressed={status === 'listening'}
+                  className={`relative flex h-24 w-24 items-center justify-center rounded-full shadow-md transition active:scale-95 disabled:cursor-not-allowed disabled:opacity-70 ${
+                    status === 'listening'
+                      ? 'bg-danger text-white hover:opacity-95'
+                      : 'bg-brand text-brand-ink hover:bg-brand-hover'
+                  }`}
+                >
+                  {isBusy ? (
+                    <Loader2
+                      className="h-9 w-9 animate-spin"
+                      aria-hidden="true"
+                    />
+                  ) : status === 'listening' ? (
+                    <Square
+                      className="h-8 w-8 fill-current"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <Mic className="h-10 w-10" aria-hidden="true" />
+                  )}
+                </button>
+              </div>
+
+              {/* Right slot: quick inline keyboard toggle */}
+              <div className="flex w-20 justify-end">
+                <button
+                  type="button"
+                  onClick={() => setShowKeyboard((prev) => !prev)}
+                  aria-pressed={showKeyboard}
+                  aria-label="Texteingabe einblenden"
+                  className={`flex h-12 w-12 items-center justify-center rounded-2xl transition active:scale-95 ${
+                    showKeyboard
+                      ? 'bg-brand-soft text-brand'
+                      : 'bg-subtle text-ink-muted hover:text-ink'
+                  }`}
+                >
+                  <Keyboard className="h-5 w-5" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+
+            <p className="mt-2.5 text-center text-xs text-ink-muted">
+              {status === 'listening'
+                ? 'Tippe auf Stopp, wenn du fertig bist'
+                : 'Tippen zum Sprechen · Tippen zum Stoppen'}
+            </p>
+          </>
+        )}
       </footer>
     </div>
   );

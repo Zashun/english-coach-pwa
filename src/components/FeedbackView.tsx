@@ -3,6 +3,7 @@ import {
   AlertCircle,
   ArrowLeft,
   ArrowRight,
+  Award,
   Bookmark,
   BookmarkCheck,
   CheckCircle2,
@@ -10,7 +11,9 @@ import {
   ChevronUp,
   Home,
   Info,
+  Keyboard,
   Loader2,
+  Mic,
   RotateCcw,
   Sparkles,
   Volume2,
@@ -21,9 +24,11 @@ import type {
   AppSettings,
   ChatMessage,
   FeedbackResult,
+  PracticeMode,
   SavedPhrase,
   Scenario,
 } from '../types';
+import { scoreToGermanGrade } from '../services/progress';
 import { isPhraseSaved } from '../services/storage';
 import {
   buildSpeakOptions,
@@ -34,6 +39,7 @@ import {
 interface FeedbackViewProps {
   scenario: Scenario;
   messages: ChatMessage[];
+  practiceMode: PracticeMode;
   feedback: FeedbackResult | null;
   loading: boolean;
   error: string | null;
@@ -54,6 +60,7 @@ interface FeedbackViewProps {
 export function FeedbackView({
   scenario,
   messages,
+  practiceMode,
   feedback,
   loading,
   error,
@@ -91,6 +98,12 @@ export function FeedbackView({
     primeAudioPlayback();
     speakText(text, buildSpeakOptions(settings, { onNotice: showNotice }));
   };
+
+  const gradeMeta = feedback?.scores
+    ? scoreToGermanGrade(feedback.scores.overall)
+    : null;
+
+  const isVoice = practiceMode === 'voice';
 
   return (
     <div className="mx-auto flex min-h-dvh w-full max-w-2xl flex-col bg-surface">
@@ -168,6 +181,84 @@ export function FeedbackView({
 
         {!loading && feedback && (
           <>
+            {/* Score, Grade, CEFR & XP Card */}
+            {feedback.scores && gradeMeta && (
+              <section className="flex flex-col gap-4 rounded-2xl border border-line bg-card p-5 shadow-xs">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <span className="flex h-14 w-14 shrink-0 flex-col items-center justify-center rounded-2xl bg-brand text-brand-ink">
+                      <span className="text-xl font-bold leading-none">
+                        {gradeMeta.grade}
+                      </span>
+                      <span className="mt-0.5 text-[10px] font-semibold opacity-90">
+                        {feedback.scores.overall} Pkt.
+                      </span>
+                    </span>
+                    <div className="flex flex-col gap-0.5">
+                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-ink-muted">
+                        {isVoice ? (
+                          <Mic className="h-3.5 w-3.5 text-brand" aria-hidden="true" />
+                        ) : (
+                          <Keyboard className="h-3.5 w-3.5 text-brand" aria-hidden="true" />
+                        )}
+                        {isVoice ? 'Sprach-Bewertung' : 'Text-Bewertung'}
+                      </span>
+                      <span className="text-base font-bold text-ink">
+                        {gradeMeta.label}
+                      </span>
+                      <div className="flex items-center gap-1.5 pt-0.5">
+                        {feedback.estimatedCefr && (
+                          <span className="rounded-full bg-brand-soft px-2.5 py-0.5 text-xs font-bold text-brand">
+                            Niveau {feedback.estimatedCefr}
+                          </span>
+                        )}
+                        {typeof feedback.xpEarned === 'number' && (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-accent-soft px-2.5 py-0.5 text-xs font-bold text-accent">
+                            <Award className="h-3 w-3" aria-hidden="true" />+
+                            {feedback.xpEarned} XP
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-2.5">
+                  {[
+                    {
+                      label: 'Natürlichkeit',
+                      value: feedback.scores.naturalness,
+                    },
+                    {
+                      label: 'Grammatik & Wortwahl',
+                      value: feedback.scores.grammarVocab,
+                    },
+                    {
+                      label: isVoice ? 'Gesprächsfluss' : 'Ausdruck & Klarheit',
+                      value: feedback.scores.fluency,
+                    },
+                  ].map((row) => (
+                    <div key={row.label} className="flex flex-col gap-1">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-medium text-ink-muted">
+                          {row.label}
+                        </span>
+                        <span className="font-bold tabular-nums text-ink">
+                          {row.value}/100
+                        </span>
+                      </div>
+                      <div className="h-2 w-full overflow-hidden rounded-full bg-subtle">
+                        <div
+                          className="h-full rounded-full bg-brand transition-all duration-500"
+                          style={{ width: `${row.value}%` }}
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
+
             {/* Summary banner */}
             <section className="rounded-2xl border border-brand/25 bg-brand-soft p-5">
               <div className="mb-2 flex items-center gap-2 text-brand">
@@ -320,7 +411,7 @@ export function FeedbackView({
                       >
                         <div className="flex flex-col gap-1.5">
                           <div className="text-sm text-ink-muted">
-                            Du hast gesagt:{' '}
+                            {isVoice ? 'Du hast gesagt: ' : 'Du hast geschrieben: '}
                             <span className="line-through decoration-danger/70">
                               „{item.original}“
                             </span>

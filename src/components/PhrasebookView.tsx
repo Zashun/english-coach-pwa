@@ -5,11 +5,14 @@ import {
   ChevronRight,
   Clock,
   Info,
+  Keyboard,
+  Mic,
   Trash2,
   Volume2,
   X,
 } from 'lucide-react';
 import type { AppSettings, SavedPhrase, SessionRecord } from '../types';
+import { scoreToGermanGrade } from '../services/progress';
 import {
   buildSpeakOptions,
   primeAudioPlayback,
@@ -245,6 +248,15 @@ export function PhrasebookView({
                 const userTurns = session.messages.filter(
                   (m) => m.role === 'user',
                 ).length;
+                const isText = session.practiceMode === 'text';
+                const score = session.feedback?.scores?.overall;
+                const grade =
+                  typeof score === 'number'
+                    ? scoreToGermanGrade(score).grade
+                    : null;
+                const mins = session.durationSeconds
+                  ? Math.max(1, Math.round(session.durationSeconds / 60))
+                  : null;
                 return (
                   <li
                     key={session.id}
@@ -255,14 +267,29 @@ export function PhrasebookView({
                       onClick={() => onOpenSession(session)}
                       className="flex min-w-0 flex-1 items-center gap-3 rounded-xl p-2 text-left transition hover:bg-subtle/60"
                     >
+                      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-brand-soft text-brand">
+                        {isText ? (
+                          <Keyboard className="h-4 w-4" aria-hidden="true" />
+                        ) : (
+                          <Mic className="h-4 w-4" aria-hidden="true" />
+                        )}
+                      </span>
                       <div className="min-w-0 flex-1">
-                        <p className="truncate text-base font-semibold text-ink">
-                          {session.scenarioTitle}
-                        </p>
+                        <div className="flex items-center gap-2">
+                          <p className="truncate text-base font-semibold text-ink">
+                            {session.scenarioTitle}
+                          </p>
+                          {grade && (
+                            <span className="shrink-0 rounded-full bg-brand-soft px-2 py-0.5 text-[11px] font-bold text-brand">
+                              {grade} · {score}
+                            </span>
+                          )}
+                        </div>
                         <p className="text-xs text-ink-muted">
-                          {formatDate(session.createdAt)} · {userTurns}{' '}
+                          {formatDate(session.createdAt)} ·{' '}
+                          {isText ? 'Text' : 'Sprache'} · {userTurns}{' '}
                           {userTurns === 1 ? 'Antwort' : 'Antworten'}
-                          {session.feedback ? ' · Feedback vorhanden' : ''}
+                          {mins ? ` · ${mins} Min.` : ''}
                         </p>
                       </div>
                       <ChevronRight

@@ -3,6 +3,7 @@ import type {
   GeminiVoiceId,
   GroqVoiceId,
   SavedPhrase,
+  Scenario,
   SessionRecord,
   TtsProvider,
 } from '../types';
@@ -10,6 +11,7 @@ import type {
 const SETTINGS_KEY = 'english_coach_v1_settings';
 const PHRASES_KEY = 'english_coach_v1_phrases';
 const SESSIONS_KEY = 'english_coach_v1_sessions';
+const CUSTOM_SCENARIOS_KEY = 'english_coach_v1_custom_scenarios';
 
 const VALID_TTS_PROVIDERS: TtsProvider[] = ['groq', 'gemini', 'browser'];
 const VALID_GROQ_VOICES: GroqVoiceId[] = [
@@ -157,7 +159,7 @@ export function loadSessions(): SessionRecord[] {
 }
 
 function persistSessions(list: SessionRecord[]): void {
-  writeJson(SESSIONS_KEY, list.slice(0, 50));
+  writeJson(SESSIONS_KEY, list.slice(0, 60));
 }
 
 export function upsertSession(session: SessionRecord): SessionRecord[] {
@@ -181,4 +183,30 @@ export function removeSession(id: string): SessionRecord[] {
 export function clearAllSessions(): SessionRecord[] {
   persistSessions([]);
   return [];
+}
+
+export function loadCustomScenarios(): Scenario[] {
+  const list = readJson<Scenario[]>(CUSTOM_SCENARIOS_KEY, []);
+  return Array.isArray(list) ? list : [];
+}
+
+function persistCustomScenarios(list: Scenario[]): void {
+  writeJson(CUSTOM_SCENARIOS_KEY, list);
+}
+
+export function upsertCustomScenario(scenario: Scenario): Scenario[] {
+  const current = loadCustomScenarios();
+  const idx = current.findIndex((s) => s.id === scenario.id);
+  const next =
+    idx >= 0
+      ? current.map((s) => (s.id === scenario.id ? scenario : s))
+      : [scenario, ...current];
+  persistCustomScenarios(next);
+  return next;
+}
+
+export function removeCustomScenario(id: string): Scenario[] {
+  const next = loadCustomScenarios().filter((s) => s.id !== id);
+  persistCustomScenarios(next);
+  return next;
 }
