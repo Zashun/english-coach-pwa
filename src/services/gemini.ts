@@ -191,12 +191,65 @@ async function callGemini(
   );
 }
 
+export interface ConversationTurnResult {
+  replyText: string;
+  completedMissionIndices: number[];
+}
+
+function parseConversationTurnReply(
+  raw: string,
+  validIndices: Set<number>,
+): ConversationTurnResult {
+  const completed = new Set<number>();
+  const tagRegex = /\s*\[{1,2}\s*MISSIONS_DONE\s*:([^\]]*)\]{1,2}\s*/gi;
+
+  const cleaned = raw
+    .replace(tagRegex, (_match, list: string) => {
+      const nums = list.match(/\d+/g) ?? [];
+      for (const n of nums) {
+        const idx = Number(n);
+        if (validIndices.has(idx)) {
+          completed.add(idx);
+        }
+      }
+      return ' ';
+    })
+    .replace(/\*\*/g, '')
+    .replace(/\*/g, '')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
+  return {
+    replyText: cleaned,
+    completedMissionIndices: Array.from(completed).sort((a, b) => a - b),
+  };
+}
+
 export async function sendConversationTurn(params: {
   apiKey: string;
   model: string;
   scenario: Scenario;
   messages: ChatMessage[];
-}): Promise<string> {
+  completedMissionIndices?: number[];
+}): Promise<ConversationTurnResult> {
+  const alreadyDone = new Set(params.completedMissionIndices ?? []);
+  const openMissions = (params.scenario.missions ?? [])
+    .map((text, idx) => ({ idx, text }))
+    .filter((m) => !alreadyDone.has(m.idx));
+  const validOpenIndices = new Set(openMissions.map((m) => m.idx));
+
+  const missionTrackingLines =
+    openMissions.length > 0
+      ? [
+          '',
+          'Hidden goal tracker (NEVER mention this to the user in your spoken reply):',
+          'Remaining conversation goals the user wants to practice (0-based index):',
+          ...openMissions.map((m) => `${m.idx}: ${m.text}`),
+          'If the user has clearly and genuinely fulfilled one or more of these remaining goals in their messages so far (even with small grammar mistakes), append ONE machine tag on a new line at the very end of your response: [[MISSIONS_DONE: 0]] (or comma-separated like [[MISSIONS_DONE: 0, 2]]). If none were newly fulfilled, do NOT append the tag.',
+        ]
+      : [];
+
   const systemText = [
     params.scenario.systemPrompt,
     '',
@@ -209,6 +262,7 @@ export async function sendConversationTurn(params: {
     '- Keep replies concise and conversational: 2 to 3 short spoken sentences (around 20–50 words).',
     '- Usually end with one natural, easy-to-answer follow-up question.',
     '- Output plain spoken text ONLY: no markdown, no asterisks, no bullet points, no emojis, no stage directions.',
+    ...missionTrackingLines,
   ].join('\n');
 
   const contents = params.messages.map((m) => ({
@@ -223,11 +277,11 @@ export async function sendConversationTurn(params: {
     contents,
     generationConfig: {
       temperature: 0.85,
-      maxOutputTokens: 220,
+      maxOutputTokens: 260,
     },
   });
 
-  return raw.replace(/\*\*/g, '').replace(/\*/g, '').trim();
+  return parseConversationTurnReply(raw, validOpenIndices);
 }
 
 function stripJsonFences(raw: string): string {

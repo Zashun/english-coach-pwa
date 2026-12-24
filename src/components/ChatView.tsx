@@ -51,7 +51,7 @@ const CHAT_TOUR_STEPS: TourStep[] = [
   {
     target: 'chat-missions',
     title: 'Kleine Gesprächsziele',
-    body: 'Hier kannst du 3 Ideen aufklappen, was du im Gespräch ansprechen kannst – wenn du sie einbaust, gibt es Bonus-XP!',
+    body: 'Hier siehst du 3 Ideen, was du im Gespräch ansprechen kannst. Die App erkennt automatisch, wenn du ein Ziel einbaust, hakt es ab und gibt dir Bonus-XP!',
   },
   {
     target: 'chat-help',
@@ -155,6 +155,11 @@ export function ChatView({
   const [checkedMissions, setCheckedMissions] = useState<Record<number, boolean>>(
     {},
   );
+  const [missionFlashActive, setMissionFlashActive] = useState(false);
+  const [recentMissionAlert, setRecentMissionAlert] = useState<{
+    indices: number[];
+    labels: string[];
+  } | null>(null);
   const [helpOpen, setHelpOpen] = useState(false);
   const [helpQuery, setHelpQuery] = useState('');
   const [helpLoading, setHelpLoading] = useState(false);
@@ -164,13 +169,17 @@ export function ChatView({
   const recorderRef = useRef<SpeechRecorder | null>(null);
   const stopTtsRef = useRef<(() => void) | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
+  const missionFlashTimerRef = useRef<number | null>(null);
+  const missionAlertTimerRef = useRef<number | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const messagesRef = useRef<ChatMessage[]>(messages);
+  const checkedMissionsRef = useRef<Record<number, boolean>>(checkedMissions);
   const hasAutoPlayedRef = useRef(false);
   const mountedRef = useRef(true);
   const onDurationTickRef = useRef(onDurationTick);
 
   messagesRef.current = messages;
+  checkedMissionsRef.current = checkedMissions;
   onDurationTickRef.current = onDurationTick;
 
   const userMessageCount = messages.filter((m) => m.role === 'user').length;
@@ -271,6 +280,12 @@ export function ChatView({
       if (noticeTimerRef.current !== null) {
         window.clearTimeout(noticeTimerRef.current);
       }
+      if (missionFlashTimerRef.current !== null) {
+        window.clearTimeout(missionFlashTimerRef.current);
+      }
+      if (missionAlertTimerRef.current !== null) {
+        window.clearTimeout(missionAlertTimerRef.current);
+      }
       recorderRef.current?.cancel();
       stopTtsRef.current?.();
       stopSpeaking();
@@ -313,14 +328,59 @@ export function ChatView({
       setStatus('thinking');
 
       try {
-        const replyText = await sendConversationTurn({
+        const alreadyDoneIndices = Object.entries(checkedMissionsRef.current)
+          .filter(([, done]) => done)
+          .map(([idx]) => Number(idx));
+
+        const { replyText, completedMissionIndices } = await sendConversationTurn({
           apiKey: settings.geminiApiKey,
           model: settings.geminiModel,
           scenario,
           messages: updated,
+          completedMissionIndices: alreadyDoneIndices,
         });
 
         if (!mountedRef.current) return;
+
+        const newlyCompleted = completedMissionIndices.filter(
+          (idx) => !checkedMissionsRef.current[idx],
+        );
+        if (newlyCompleted.length > 0) {
+          setCheckedMissions((prev) => {
+            const next = { ...prev };
+            for (const idx of newlyCompleted) {
+              next[idx] = true;
+            }
+            return next;
+          });
+
+          const labels = newlyCompleted
+            .map((idx) => scenario.missions?.[idx])
+            .filter((t): t is string => Boolean(t));
+
+          if (missionFlashTimerRef.current !== null) {
+            window.clearTimeout(missionFlashTimerRef.current);
+          }
+          if (missionAlertTimerRef.current !== null) {
+            window.clearTimeout(missionAlertTimerRef.current);
+          }
+
+          setMissionFlashActive(false);
+          window.requestAnimationFrame(() => {
+            if (!mountedRef.current) return;
+            setMissionFlashActive(true);
+            missionFlashTimerRef.current = window.setTimeout(() => {
+              if (mountedRef.current) setMissionFlashActive(false);
+              missionFlashTimerRef.current = null;
+            }, 1550);
+          });
+
+          setRecentMissionAlert({ indices: newlyCompleted, labels });
+          missionAlertTimerRef.current = window.setTimeout(() => {
+            if (mountedRef.current) setRecentMissionAlert(null);
+            missionAlertTimerRef.current = null;
+          }, 4800);
+        }
 
         const assistantMsg: ChatMessage = {
           id: `a-${Date.now()}`,
@@ -633,71 +693,125 @@ export function ChatView({
         </button>
       </header>
 
-      {/* Collapsible Scenario Missions Strip */}
-      {scenario.missions && scenario.missions.length > 0 && (
-        <div
-          data-tour="chat-missions"
-          className="border-b border-line bg-card/70 px-4 py-2"
-        >
-          <button
-            type="button"
-            onClick={() => setMissionsOpen((v) => !v)}
-            aria-expanded={missionsOpen}
-            className="flex w-full items-center justify-between text-xs font-semibold text-ink"
+      {/* Collapsible Scenario Missions Strip (auto-detected by AI) */}
+      {scenario.missions && scenario.missions.length > 0 && (() => {
+        const completedCount = Object.values(checkedMissions).filter(Boolean).length;
+        const totalMissions = scenario.missions.length;
+        const allMissionsDone = completedCount >= totalMissions;
+
+        return (
+          <div
+            data-tour="chat-missions"
+            className={`border-b px-4 py-2 transition-colors ${
+              missionFlashActive
+                ? 'animate-mission-flash border-success/60'
+                : allMissionsDone
+                  ? 'border-success/30 bg-success-soft/35'
+                  : 'border-line bg-card/70'
+            }`}
           >
-            <span className="flex items-center gap-1.5">
-              <Target className="h-3.5 w-3.5 text-brand" aria-hidden="true" />
-              <span>
-                Gesprächsziele ({Object.values(checkedMissions).filter(Boolean).length}/
-                {scenario.missions.length} · Bonus-XP möglich)
+            <button
+              type="button"
+              onClick={() => setMissionsOpen((v) => !v)}
+              aria-expanded={missionsOpen}
+              className="flex w-full items-center justify-between gap-2 text-xs font-semibold text-ink"
+            >
+              <span className="flex min-w-0 items-center gap-1.5">
+                <Target
+                  className={`h-3.5 w-3.5 shrink-0 ${
+                    allMissionsDone || missionFlashActive
+                      ? 'text-success'
+                      : 'text-brand'
+                  }`}
+                  aria-hidden="true"
+                />
+                <span className="truncate">
+                  Gesprächsziele ({completedCount}/{totalMissions})
+                </span>
+                {recentMissionAlert ? (
+                  <span className="animate-pop-in inline-flex shrink-0 items-center gap-1 rounded-full bg-success px-2 py-0.5 text-[10px] font-bold text-white">
+                    <Check className="h-3 w-3" aria-hidden="true" />
+                    <span>
+                      {allMissionsDone
+                        ? 'Alle erreicht!'
+                        : recentMissionAlert.indices.length > 1
+                          ? `${recentMissionAlert.indices.length} Ziele erreicht!`
+                          : 'Ziel erreicht!'}
+                    </span>
+                  </span>
+                ) : (
+                  <span className="hidden text-[11px] font-normal text-ink-muted sm:inline">
+                    · Bonus-XP möglich
+                  </span>
+                )}
               </span>
-            </span>
-            {missionsOpen ? (
-              <ChevronUp className="h-4 w-4 text-ink-muted" aria-hidden="true" />
-            ) : (
-              <ChevronDown className="h-4 w-4 text-ink-muted" aria-hidden="true" />
+              {missionsOpen ? (
+                <ChevronUp className="h-4 w-4 shrink-0 text-ink-muted" aria-hidden="true" />
+              ) : (
+                <ChevronDown className="h-4 w-4 shrink-0 text-ink-muted" aria-hidden="true" />
+              )}
+            </button>
+
+            {recentMissionAlert && !missionsOpen && recentMissionAlert.labels.length > 0 && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="animate-pop-in mt-1.5 flex items-center gap-1.5 rounded-xl bg-success-soft/80 px-2.5 py-1 text-[11px] font-medium text-success"
+              >
+                <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span className="truncate">
+                  Automatisch abgehakt: {recentMissionAlert.labels.join(' · ')}
+                </span>
+              </div>
             )}
-          </button>
-          {missionsOpen && (
-            <ul className="mt-2 flex flex-col gap-1.5 pb-1">
-              {scenario.missions.map((mission, idx) => {
-                const checked = Boolean(checkedMissions[idx]);
-                return (
-                  <li key={idx}>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setCheckedMissions((prev) => ({
-                          ...prev,
-                          [idx]: !prev[idx],
-                        }))
-                      }
-                      className="flex w-full items-start gap-2 text-left text-xs text-ink"
-                    >
-                      <span
-                        className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
-                          checked
-                            ? 'border-success bg-success text-white'
-                            : 'border-line bg-surface'
+
+            {missionsOpen && (
+              <div className="mt-2 pb-1">
+                <ul className="flex flex-col gap-1.5">
+                  {scenario.missions.map((mission, idx) => {
+                    const checked = Boolean(checkedMissions[idx]);
+                    const isFresh =
+                      recentMissionAlert?.indices.includes(idx) ?? false;
+                    return (
+                      <li
+                        key={idx}
+                        className={`flex items-start gap-2 rounded-lg px-1.5 py-1 text-left text-xs transition-colors ${
+                          isFresh ? 'bg-success-soft/75' : ''
                         }`}
                       >
-                        {checked && <Check className="h-3 w-3" aria-hidden="true" />}
-                      </span>
-                      <span
-                        className={
-                          checked ? 'text-ink-muted line-through' : 'text-ink'
-                        }
-                      >
-                        {mission}
-                      </span>
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </div>
-      )}
+                        <span
+                          aria-label={checked ? 'Ziel erreicht' : 'Noch offen'}
+                          className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors ${
+                            checked
+                              ? 'border-success bg-success text-white'
+                              : 'border-line bg-surface'
+                          } ${isFresh ? 'animate-pop-in' : ''}`}
+                        >
+                          {checked && (
+                            <Check className="h-3 w-3" aria-hidden="true" />
+                          )}
+                        </span>
+                        <span
+                          className={
+                            checked
+                              ? 'font-medium text-ink-muted line-through'
+                              : 'text-ink'
+                          }
+                        >
+                          {mission}
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ul>
+                <p className="mt-2 px-1.5 text-[11px] text-ink-muted">
+                  Wird automatisch abgehakt, sobald du ein Ziel im Gespräch einbaust.
+                </p>
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Seamless voice fallback / 2-minute switch warning */}
       {notice && (
