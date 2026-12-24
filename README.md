@@ -1,23 +1,26 @@
 # English Coach – Alltags-Englisch PWA
 
-Eine komplett kostenlose (0 €) Progressive Web App zum aktiven Englischsprechen auf B1/B2-Niveau – mit realistischen Alltagssituationen, großer Push-to-Talk-Bedienung und wertschätzendem Feedback auf Deutsch.
+Eine komplett kostenlose (0 €) Progressive Web App zum aktiven Englischsprechen auf B1/B2-Niveau – mit realistischen Alltagssituationen, großer Push-to-Talk-Bedienung, natürlichen KI-Stimmen und wertschätzendem Feedback auf Deutsch.
 
-**Live-App (nach Aktivierung von GitHub Pages):**
-`https://Zashun.github.io/english-coach-pwa/`
+**Live-App:**
+`https://zashun.github.io/english-coach-pwa/`
 
 ---
 
-## Einmalige Einrichtung (kostenlose API-Keys)
+## Einmalige Einrichtung? Nicht nötig!
 
-Die App speichert alle Schlüssel **ausschließlich lokal auf dem jeweiligen Gerät** (`localStorage`). Es werden keine Schlüssel ins Repository hochgeladen.
+Die Live-App ist über einen sicheren **Supabase Edge Function Proxy** (`coach-proxy`) angebunden. Deine API-Schlüssel für **Google Gemini** und **Groq** liegen ausschließlich geschützt auf dem Server (Supabase Edge Function Secrets) – **niemals** im öffentlichen GitHub-Repository oder im Browser-Code.
 
-1. **Google Gemini API-Key (erforderlich, 0 € Free Tier):**
-   - Öffne [Google AI Studio](https://aistudio.google.com/apikey) und melde dich mit einem Google-Konto an.
-   - Klicke auf **„API-Schlüssel erstellen“** und kopiere den Key (`AIza...`).
-   - Füge ihn in der App unter **Einstellungen → Google Gemini API-Key** ein und tippe auf **„Verbindung testen“**.
-2. **Groq API-Key (optional, aber sehr empfehlenswert, 0 € Free Tier):**
-   - Ohne Groq-Key nutzt die App automatisch die eingebaute Spracherkennung des Browsers.
-   - Für noch bessere Erkennung (Whisper `whisper-large-v3-turbo`): Öffne die [Groq Console](https://console.groq.com/keys), erstelle einen Key (`gsk_...`) und füge ihn unter **Einstellungen → Groq API-Key** ein.
+- **Für deine Mutter:** Einfach den Link öffnen, auf den Startbildschirm legen und sofort lossprechen – es müssen **keine API-Keys** eingetippt werden.
+- Optional kann man unter **Einstellungen** eigene Schlüssel eintragen, um den Server-Proxy lokal zu überschreiben.
+
+---
+
+## Natürliche KI-Stimmen & automatischer Fallback
+
+- **Groq Orpheus (`canopylabs/orpheus-v1-english`):** Sehr schnell, klar und natürlich (*Hannah*, *Autumn*, *Diana*, *Daniel*, *Austin*, *Troy*).
+- **Google Gemini TTS (`gemini-2.5-flash-preview-tts`):** Besonders warm und ausdrucksstark (*Aoede*, *Kore*, *Leda*, *Puck*, *Charon*).
+- **Automatischer Fallback:** Falls das kostenlose Tages- oder Minutenlimit eines Anbieters voll ist, wechselt die App nahtlos mit einem kurzen Hinweis auf den anderen Anbieter (und nur im Notfall auf die Browser-Stimme).
 
 ---
 
@@ -45,6 +48,8 @@ npm install
 npm run dev
 ```
 
+*(Für lokalen Proxy-Betrieb liegt die URL in der nicht versionierten `.env.local` als `VITE_PROXY_URL=...`.)*
+
 ### Produktions-Build prüfen
 ```bash
 npm run typecheck
@@ -60,12 +65,15 @@ git commit -m "Beschreibung der Änderung"
 git push origin main
 ```
 
+Ein zusätzlicher Workflow (`.github/workflows/keepalive.yml`) pingt den Proxy alle 3 Tage an, damit das kostenlose Supabase-Projekt nicht automatisch pausiert wird.
+
 ---
 
 ## Technologie-Stack (100 % Free Tier)
 
 - **Frontend:** React, Vite, TypeScript, Tailwind CSS v4, `vite-plugin-pwa`
+- **Server-Proxy:** Supabase Edge Function (`supabase/functions/coach-proxy/index.ts`, Frankfurt `eu-central-1`)
 - **Speech-to-Text (STT):** Groq Whisper (`whisper-large-v3-turbo`), Fallback: Browser Web Speech API
 - **Gespräch & Feedback (LLM):** Google Gemini (`gemini-2.5-flash` / Flash Lite)
-- **Text-to-Speech (TTS):** Browser `speechSynthesis` (bevorzugt `en-GB` / `en-US`, Tempo einstellbar)
-- **Speicher:** `localStorage` (API-Keys, Merkliste, Gesprächsverlauf, Einstellungen)
+- **Text-to-Speech (TTS):** Groq Orpheus + Google Gemini TTS (mit nahtlosem Fallback & Audio-Cache), Notfall-Fallback: Browser `speechSynthesis`
+- **Speicher:** `localStorage` (Merkliste, Gesprächsverlauf, Einstellungen)

@@ -1,0 +1,13 @@
+name: Keep Supabase Proxy Awake
+
+on:
+  schedule:
+    - cron: '0 9 */3 * *'
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping coach-proxy health endpoint
+        run: curl -fsS --max-time 20 "${{ vars.VITE_PROXY_URL }}"
