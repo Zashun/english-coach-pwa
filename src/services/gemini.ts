@@ -516,6 +516,29 @@ export async function generateCustomScenarioDraft(params: {
   }
 }
 
+export async function translateTextWithGemini(params: {
+  apiKey: string;
+  model: string;
+  text: string;
+}): Promise<string> {
+  return callGemini(params.apiKey, params.model, {
+    contents: [
+      {
+        role: 'user',
+        parts: [
+          {
+            text: `Übersetze diesen englischen Satz kurz und natürlich ins Deutsche. Gib nur die Übersetzung zurück:\n\n${params.text}`,
+          },
+        ],
+      },
+    ],
+    generationConfig: {
+      temperature: 0.2,
+      maxOutputTokens: 200,
+    },
+  });
+}
+
 export async function testGeminiConnection(
   apiKey: string,
   model: string,

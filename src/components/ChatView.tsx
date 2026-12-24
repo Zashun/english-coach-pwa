@@ -6,6 +6,7 @@ import {
   EyeOff,
   Info,
   Keyboard,
+  Languages,
   Loader2,
   Mic,
   Send,
@@ -26,6 +27,7 @@ import type {
 import { sendConversationTurn } from '../services/gemini';
 import { isProxyConfigured } from '../services/proxy';
 import { SpeechRecorder } from '../services/stt';
+import { translateEnToDe } from '../services/translate';
 import {
   buildSpeakOptions,
   primeAudioPlayback,
@@ -99,6 +101,11 @@ export function ChatView({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [needsSettings, setNeedsSettings] = useState(false);
+  const [translations, setTranslations] = useState<Record<string, string>>({});
+  const [visibleTranslations, setVisibleTranslations] = useState<
+    Record<string, boolean>
+  >({});
+  const [translatingId, setTranslatingId] = useState<string | null>(null);
 
   const recorderRef = useRef<SpeechRecorder | null>(null);
   const stopTtsRef = useRef<(() => void) | null>(null);
@@ -372,6 +379,35 @@ export function ChatView({
     playVoice(text);
   };
 
+  const handleToggleTranslate = async (msg: ChatMessage) => {
+    if (translations[msg.id]) {
+      setVisibleTranslations((prev) => ({
+        ...prev,
+        [msg.id]: !prev[msg.id],
+      }));
+      return;
+    }
+
+    setTranslatingId(msg.id);
+    try {
+      const translated = await translateEnToDe(msg.text, {
+        apiKey: settings.geminiApiKey,
+        model: 'gemini-2.5-flash-lite',
+      });
+      if (!mountedRef.current) return;
+      setTranslations((prev) => ({ ...prev, [msg.id]: translated }));
+      setVisibleTranslations((prev) => ({ ...prev, [msg.id]: true }));
+    } catch {
+      if (mountedRef.current) {
+        showNotice('Übersetzung konnte gerade nicht geladen werden.');
+      }
+    } finally {
+      if (mountedRef.current) {
+        setTranslatingId((prev) => (prev === msg.id ? null : prev));
+      }
+    }
+  };
+
   const handleStopSpeaking = () => {
     stopTtsRef.current?.();
     stopSpeaking();
@@ -484,10 +520,26 @@ export function ChatView({
       {notice && (
         <div
           role="status"
-          className="mx-4 mt-3 flex items-center gap-2.5 rounded-2xl border border-brand/30 bg-brand-soft px-3.5 py-2.5 text-xs font-medium text-ink"
+          className="mx-4 mt-3 flex items-start gap-2.5 rounded-2xl border border-brand/30 bg-brand-soft px-3.5 py-2.5 text-xs font-medium text-ink"
         >
-          <Info className="h-4 w-4 shrink-0 text-brand" aria-hidden="true" />
-          <p className="flex-1 leading-snug">{notice}</p>
+          <Info className="mt-0.5 h-4 w-4 shrink-0 text-brand" aria-hidden="true" />
+          <div className="flex flex-1 flex-col gap-1.5">
+            <p className="leading-snug">{notice}</p>
+            {!isTextMode &&
+              /limit|browser-stimme/i.test(notice) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNotice(null);
+                    onChangePracticeMode('text');
+                  }}
+                  className="inline-flex self-start items-center gap-1.5 rounded-lg bg-brand px-2.5 py-1 text-[11px] font-semibold text-brand-ink transition hover:bg-brand-hover active:scale-95"
+                >
+                  <Keyboard className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Im Schreib-Modus weitermachen</span>
+                </button>
+              )}
+          </div>
           <button
             type="button"
             onClick={() => setNotice(null)}
@@ -511,15 +563,30 @@ export function ChatView({
           />
           <div className="flex min-w-0 flex-1 flex-col gap-1.5">
             <p className="leading-snug">{error}</p>
-            {needsSettings && (
-              <button
-                type="button"
-                onClick={onOpenSettings}
-                className="self-start text-sm font-semibold text-danger underline underline-offset-2"
-              >
-                Einstellungen öffnen
-              </button>
-            )}
+            <div className="flex flex-wrap items-center gap-3">
+              {needsSettings && (
+                <button
+                  type="button"
+                  onClick={onOpenSettings}
+                  className="text-sm font-semibold text-danger underline underline-offset-2"
+                >
+                  Einstellungen öffnen
+                </button>
+              )}
+              {!isTextMode && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError(null);
+                    onChangePracticeMode('text');
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-card px-2.5 py-1 text-xs font-semibold text-ink shadow-xs transition active:scale-95"
+                >
+                  <Keyboard className="h-3.5 w-3.5 text-brand" aria-hidden="true" />
+                  <span>Stattdessen schreiben</span>
+                </button>
+              )}
+            </div>
           </div>
           <button
             type="button"
@@ -664,15 +731,46 @@ export function ChatView({
                     }`}
                   >
                     <p>{msg.text}</p>
+                    {isCoach && visibleTranslations[msg.id] && translations[msg.id] && (
+                      <p className="mt-2 rounded-xl bg-subtle/90 px-3 py-2 text-sm leading-snug text-ink-muted">
+                        <span className="font-semibold text-ink">DE: </span>
+                        {translations[msg.id]}
+                      </p>
+                    )}
                     {isCoach && (
-                      <button
-                        type="button"
-                        onClick={() => handleReplay(msg.text)}
-                        className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-brand-soft px-3 py-1 text-xs font-semibold text-brand transition hover:opacity-85 active:scale-95"
-                      >
-                        <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Anhören</span>
-                      </button>
+                      <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleReplay(msg.text)}
+                          className="inline-flex items-center gap-1.5 rounded-full bg-brand-soft px-3 py-1 text-xs font-semibold text-brand transition hover:opacity-85 active:scale-95"
+                        >
+                          <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Anhören</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleToggleTranslate(msg)}
+                          disabled={translatingId === msg.id}
+                          className="inline-flex items-center gap-1.5 rounded-full bg-subtle px-3 py-1 text-xs font-semibold text-ink transition hover:bg-line/70 active:scale-95 disabled:opacity-60"
+                        >
+                          {translatingId === msg.id ? (
+                            <Loader2
+                              className="h-3.5 w-3.5 animate-spin text-brand"
+                              aria-hidden="true"
+                            />
+                          ) : (
+                            <Languages
+                              className="h-3.5 w-3.5 text-brand"
+                              aria-hidden="true"
+                            />
+                          )}
+                          <span>
+                            {visibleTranslations[msg.id]
+                              ? 'Ausblenden'
+                              : 'Übersetzen'}
+                          </span>
+                        </button>
+                      </div>
                     )}
                   </div>
                 </div>
