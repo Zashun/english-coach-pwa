@@ -34,6 +34,7 @@ import {
 } from 'lucide-react';
 import { getDailyPhrase } from '../data/dailyPhrases';
 import { SCENARIOS, UNLOCKABLE_SCENARIOS } from '../data/scenarios';
+import { getLevelInfo } from '../services/progress';
 import { isProxyConfigured } from '../services/proxy';
 import { isPhraseSaved } from '../services/storage';
 import type { SyncStatus } from '../services/sync';
@@ -64,6 +65,8 @@ interface HomeViewProps {
   usage: UsageSummary;
   syncCode: string;
   syncStatus: SyncStatus;
+  displayXpOverride?: number | null;
+  xpBarPulseKey?: number;
   onChangePracticeMode: (mode: PracticeMode) => void;
   onSelectScenario: (scenario: Scenario) => void;
   onSaveDailyPhrase: (entry: {
@@ -135,6 +138,8 @@ export function HomeView({
   usage,
   syncCode,
   syncStatus,
+  displayXpOverride = null,
+  xpBarPulseKey = 0,
   onChangePracticeMode,
   onSelectScenario,
   onSaveDailyPhrase,
@@ -151,6 +156,11 @@ export function HomeView({
 
   const dailyPhrase = getDailyPhrase();
   const dailySaved = isPhraseSaved(savedPhrases, dailyPhrase.phrase);
+
+  const shownXp =
+    displayXpOverride !== null ? displayXpOverride : progress.totalXp;
+  const shownLevelInfo =
+    displayXpOverride !== null ? getLevelInfo(displayXpOverride) : progress;
 
   const handleSpeakDaily = () => {
     primeAudioPlayback();
@@ -230,7 +240,7 @@ export function HomeView({
             </span>
             <div className="flex flex-col">
               <span className="text-xs font-medium text-ink-muted">
-                Level {progress.level} · {progress.levelTitle}
+                Level {shownLevelInfo.level} · {shownLevelInfo.levelTitle}
               </span>
               <div className="flex items-center gap-2">
                 <span className="text-lg font-bold text-ink">
@@ -257,15 +267,21 @@ export function HomeView({
         {/* XP Level Bar */}
         <div className="flex flex-col gap-1">
           <div className="flex items-center justify-between text-[11px] font-medium text-ink-muted">
-            <span>{progress.totalXp} XP gesammelt</span>
-            <span>
-              Nächstes Level ab {progress.nextLevelXp} XP
+            <span className="tabular-nums">{shownXp} XP gesammelt</span>
+            <span className="tabular-nums">
+              Nächstes Level ab {shownLevelInfo.nextLevelXp} XP
             </span>
           </div>
-          <div className="h-2 w-full overflow-hidden rounded-full bg-subtle">
+          <div
+            data-tour="xp-bar"
+            key={xpBarPulseKey}
+            className={`h-2.5 w-full overflow-hidden rounded-full bg-subtle ${
+              xpBarPulseKey > 0 ? 'animate-bar-impact' : ''
+            }`}
+          >
             <div
               className="h-full rounded-full bg-brand transition-all duration-300"
-              style={{ width: `${progress.levelProgressPct}%` }}
+              style={{ width: `${shownLevelInfo.levelProgressPct}%` }}
             />
           </div>
         </div>
@@ -657,7 +673,7 @@ export function HomeView({
 
               if (unlocked) {
                 return (
-                  <li key={scenario.id}>
+                  <li key={scenario.id} data-tour={`unlocked-${scenario.id}`}>
                     <button
                       type="button"
                       onClick={() => onSelectScenario(scenario)}

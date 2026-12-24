@@ -179,9 +179,92 @@ body {
   transform-origin: center;
 }
 
+@keyframes xp-fly {
+  0% {
+    transform: translate(-50%, -50%) translate(0px, 0px) scale(0.75);
+    opacity: 0;
+  }
+  18% {
+    opacity: 1;
+    transform: translate(-50%, -50%) translate(calc(var(--dx) * 0.12), calc(var(--dy) * 0.12 - 18px)) scale(1.08);
+  }
+  85% {
+    opacity: 1;
+    transform: translate(-50%, -50%) translate(var(--dx), var(--dy)) scale(0.95);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) translate(var(--dx), var(--dy)) scale(0.45);
+  }
+}
+
+@keyframes bar-impact {
+  0% {
+    transform: scaleY(1);
+    box-shadow: 0 0 0 0 rgba(15, 118, 110, 0);
+  }
+  40% {
+    transform: scaleY(1.65);
+    box-shadow: 0 0 14px 3px rgba(20, 184, 166, 0.55);
+  }
+  100% {
+    transform: scaleY(1);
+    box-shadow: 0 0 0 0 rgba(15, 118, 110, 0);
+  }
+}
+
+@keyframes confetti-fall {
+  0% {
+    transform: translateY(-16px) rotate(0deg);
+    opacity: 0;
+  }
+  15% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(240px) rotate(320deg);
+    opacity: 0;
+  }
+}
+
+@keyframes pop-in {
+  0% {
+    transform: scale(0.84);
+    opacity: 0;
+  }
+  65% {
+    transform: scale(1.04);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+.animate-xp-fly {
+  animation: xp-fly 0.72s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-bar-impact {
+  animation: bar-impact 0.34s ease-out;
+}
+
+.animate-confetti-fall {
+  animation: confetti-fall 2.6s ease-in infinite;
+}
+
+.animate-pop-in {
+  animation: pop-in 0.42s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-pulse-ring,
-  .animate-wave-bar {
+  .animate-wave-bar,
+  .animate-xp-fly,
+  .animate-bar-impact,
+  .animate-confetti-fall,
+  .animate-pop-in {
     animation: none;
   }
 }

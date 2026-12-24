@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Bookmark, MessageCircle, Settings } from 'lucide-react';
-import { findScenarioById } from './data/scenarios';
+import { findScenarioById, UNLOCKABLE_SCENARIOS } from './data/scenarios';
 import { useTheme } from './hooks/useTheme';
 import { generateFeedback } from './services/gemini';
-import { computeProgressStats } from './services/progress';
+import { computeProgressStats, getLevelInfo } from './services/progress';
 import { isProxyConfigured } from './services/proxy';
 import {
   addPhrase,
@@ -68,6 +68,10 @@ import { HomeView } from './components/HomeView';
 import { PhrasebookView } from './components/PhrasebookView';
 import { SettingsView } from './components/SettingsView';
 import { SpotlightTour, type TourStep } from './components/SpotlightTour';
+import {
+  XpCelebrationOverlay,
+  type XpCelebrationData,
+} from './components/XpCelebrationOverlay';
 
 const HOME_TOUR_STEPS: TourStep[] = [
   {
@@ -170,6 +174,13 @@ export function App() {
   const [xpPenaltyTotal, setXpPenaltyTotal] = useState<number>(loadXpPenalty);
   const [bonusXpTotal, setBonusXpTotal] = useState<number>(loadBonusXp);
   const [tourState, setTourState] = useState<TourState>(loadTourState);
+
+  const [pendingCelebration, setPendingCelebration] =
+    useState<XpCelebrationData | null>(null);
+  const [displayXpOverride, setDisplayXpOverride] = useState<number | null>(
+    null,
+  );
+  const [xpBarPulseKey, setXpBarPulseKey] = useState(0);
 
   const [syncCode, setSyncCode] = useState<string>(
     () => initOrLoadSyncCode().code,
@@ -440,13 +451,62 @@ export function App() {
     return actualDeducted;
   }, []);
 
-  const handleAwardBonusXp = useCallback((xp: number) => {
-    const add = Math.max(0, Math.round(xp));
-    if (add <= 0) return;
-    const next = saveBonusXp(latestStateRef.current.bonusXpTotal + add);
-    setBonusXpTotal(next);
-    latestStateRef.current.bonusXpTotal = next;
+  const queueXpCelebration = useCallback((fromXp: number, xpEarned: number) => {
+    if (xpEarned <= 0) return;
+    const toXp = fromXp + xpEarned;
+    const fromInfo = getLevelInfo(fromXp);
+    const toInfo = getLevelInfo(toXp);
+    const unlockedScenarios = UNLOCKABLE_SCENARIOS.filter((s) => {
+      const req = s.requiredLevel ?? 99;
+      return req > fromInfo.level && req <= toInfo.level;
+    });
+    setPendingCelebration((prev) => {
+      if (!prev) {
+        return {
+          xpEarned,
+          fromXp,
+          toXp,
+          fromLevel: fromInfo.level,
+          toLevel: toInfo.level,
+          toLevelTitle: toInfo.levelTitle,
+          unlockedScenarios,
+        };
+      }
+      const combinedToXp = prev.toXp + xpEarned;
+      const combinedToInfo = getLevelInfo(combinedToXp);
+      const combinedUnlocked = UNLOCKABLE_SCENARIOS.filter((s) => {
+        const req = s.requiredLevel ?? 99;
+        return req > prev.fromLevel && req <= combinedToInfo.level;
+      });
+      return {
+        xpEarned: prev.xpEarned + xpEarned,
+        fromXp: prev.fromXp,
+        toXp: combinedToXp,
+        fromLevel: prev.fromLevel,
+        toLevel: combinedToInfo.level,
+        toLevelTitle: combinedToInfo.levelTitle,
+        unlockedScenarios: combinedUnlocked,
+      };
+    });
   }, []);
+
+  const handleAwardBonusXp = useCallback(
+    (xp: number) => {
+      const add = Math.max(0, Math.round(xp));
+      if (add <= 0) return;
+      const state = latestStateRef.current;
+      const before = computeProgressStats(
+        state.sessions,
+        state.xpPenaltyTotal,
+        state.bonusXpTotal,
+      );
+      const next = saveBonusXp(state.bonusXpTotal + add);
+      setBonusXpTotal(next);
+      latestStateRef.current.bonusXpTotal = next;
+      queueXpCelebration(before.totalXp, add);
+    },
+    [queueXpCelebration],
+  );
   const usageSummary = useMemo(
     () => computeUsageSummary(dailyUsage, settings.ttsProvider),
     [dailyUsage, settings.ttsProvider],
@@ -512,6 +572,13 @@ export function App() {
       setFeedbackError(null);
       const scenario = findScenarioById(session.scenarioId, customScenarios);
       const sessionMode: PracticeMode = session.practiceMode ?? 'voice';
+      const hadPreviousFeedback = Boolean(session.feedback?.xpEarned);
+      const stateBefore = latestStateRef.current;
+      const statsBefore = computeProgressStats(
+        stateBefore.sessions,
+        stateBefore.xpPenaltyTotal,
+        stateBefore.bonusXpTotal,
+      );
       try {
         const result: FeedbackResult = await generateFeedback({
           apiKey: settings.geminiApiKey,
@@ -527,6 +594,9 @@ export function App() {
         };
         setActiveSession(updated);
         setSessions(upsertSession(updated));
+        if (!hadPreviousFeedback && (result.xpEarned ?? 0) > 0) {
+          queueXpCelebration(statsBefore.totalXp, result.xpEarned!);
+        }
       } catch (err) {
         setFeedbackError(
           err instanceof Error
@@ -537,7 +607,7 @@ export function App() {
         setFeedbackLoading(false);
       }
     },
-    [customScenarios, settings.geminiApiKey, settings.geminiModel],
+    [customScenarios, queueXpCelebration, settings.geminiApiKey, settings.geminiModel],
   );
 
   const handleRequestFeedback = useCallback(() => {
@@ -661,6 +731,8 @@ export function App() {
             usage={usageSummary}
             syncCode={syncCode}
             syncStatus={syncStatus}
+            displayXpOverride={displayXpOverride}
+            xpBarPulseKey={xpBarPulseKey}
             onChangePracticeMode={setPracticeMode}
             onSelectScenario={handleStartScenario}
             onSaveDailyPhrase={handleSavePhrase}
@@ -732,6 +804,21 @@ export function App() {
           onSkip={() => setTourState(markTourDone('home'))}
         />
       )}
+
+      {tab === 'home' &&
+        tourState.homeDone &&
+        !scenarioModalOpen &&
+        pendingCelebration && (
+          <XpCelebrationOverlay
+            data={pendingCelebration}
+            onDisplayXpChange={setDisplayXpOverride}
+            onBarPulse={() => setXpBarPulseKey((k) => k + 1)}
+            onDone={() => {
+              setPendingCelebration(null);
+              setDisplayXpOverride(null);
+            }}
+          />
+        )}
 
       <nav
         aria-label="Hauptnavigation"
