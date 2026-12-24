@@ -88,6 +88,13 @@ export function scoreToGermanGrade(score: number): {
   return { grade: '4-', label: 'Übung macht’s' };
 }
 
+export function getTranslationXpCost(text: string): number {
+  const len = text.trim().length;
+  if (len <= 80) return 5;
+  if (len <= 170) return 10;
+  return 15;
+}
+
 export function calculateSessionXp(params: {
   mode: PracticeMode;
   userTurns: number;
@@ -158,7 +165,10 @@ function buildModeStats(sessions: SessionRecord[]): ModeStats {
   };
 }
 
-export function computeProgressStats(sessions: SessionRecord[]): ProgressStats {
+export function computeProgressStats(
+  sessions: SessionRecord[],
+  xpPenaltyTotal = 0,
+): ProgressStats {
   const sorted = [...sessions].sort((a, b) => b.createdAt - a.createdAt);
   const voiceSessions = sorted.filter(
     (s) => (s.practiceMode ?? 'voice') === 'voice',
@@ -168,7 +178,8 @@ export function computeProgressStats(sessions: SessionRecord[]): ProgressStats {
   const voice = buildModeStats(voiceSessions);
   const text = buildModeStats(textSessions);
 
-  const totalXp = voice.xp + text.xp;
+  const earnedXp = voice.xp + text.xp;
+  const totalXp = Math.max(0, earnedXp - Math.max(0, Math.round(xpPenaltyTotal)));
   const levelInfo = getLevelInfo(totalXp);
 
   let combinedScore: number | null = null;

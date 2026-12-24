@@ -12,6 +12,7 @@ import {
   loadPhrases,
   loadSessions,
   loadSettings,
+  loadXpPenalty,
   removeCustomScenario,
   removePhrase,
   removeSession,
@@ -19,6 +20,7 @@ import {
   replacePhrases,
   replaceSessions,
   saveSettings,
+  saveXpPenalty,
   togglePhraseMastered,
   upsertCustomScenario,
   upsertSession,
@@ -90,6 +92,7 @@ function buildPayload(
   customScenarios: Scenario[],
   dailyUsage: DailyUsage,
   settings: AppSettings,
+  xpPenaltyTotal: number,
 ): CloudSyncPayload {
   return {
     version: 1,
@@ -97,6 +100,7 @@ function buildPayload(
     phrases,
     customScenarios,
     dailyUsage,
+    xpPenaltyTotal,
     preferences: {
       ttsProvider: settings.ttsProvider,
       groqVoice: settings.groqVoice,
@@ -122,6 +126,7 @@ export function App() {
   const [customScenarios, setCustomScenarios] =
     useState<Scenario[]>(loadCustomScenarios);
   const [dailyUsage, setDailyUsage] = useState<DailyUsage>(loadDailyUsage);
+  const [xpPenaltyTotal, setXpPenaltyTotal] = useState<number>(loadXpPenalty);
 
   const [syncCode, setSyncCode] = useState<string>(
     () => initOrLoadSyncCode().code,
@@ -147,6 +152,7 @@ export function App() {
     dailyUsage,
     settings,
     syncCode,
+    xpPenaltyTotal,
   });
   latestStateRef.current = {
     sessions,
@@ -155,6 +161,7 @@ export function App() {
     dailyUsage,
     settings,
     syncCode,
+    xpPenaltyTotal,
   };
 
   // Keep daily usage synced whenever TTS or session timers update it
@@ -180,6 +187,7 @@ export function App() {
         state.customScenarios,
         state.dailyUsage,
         state.settings,
+        state.xpPenaltyTotal,
       );
       await pushCloudProfile(targetCode, payload);
       setSyncStatus('synced');
@@ -217,6 +225,14 @@ export function App() {
                 mergeDailyUsage(state.dailyUsage, res.payload.dailyUsage),
               )
             : state.dailyUsage;
+          const mergedPenalty = saveXpPenalty(
+            Math.max(
+              state.xpPenaltyTotal,
+              typeof res.payload.xpPenaltyTotal === 'number'
+                ? res.payload.xpPenaltyTotal
+                : 0,
+            ),
+          );
 
           let nextSettings = state.settings;
           if (res.payload.preferences) {
@@ -231,6 +247,7 @@ export function App() {
           setPhrases(mergedPhrases);
           setCustomScenarios(mergedCustom);
           setDailyUsage(mergedUsage);
+          setXpPenaltyTotal(mergedPenalty);
           setSettings(nextSettings);
 
           latestStateRef.current = {
@@ -240,6 +257,7 @@ export function App() {
             dailyUsage: mergedUsage,
             settings: nextSettings,
             syncCode: targetCode,
+            xpPenaltyTotal: mergedPenalty,
           };
 
           if (pushBackIfNeeded) {
@@ -251,6 +269,7 @@ export function App() {
                 mergedCustom,
                 mergedUsage,
                 nextSettings,
+                mergedPenalty,
               ),
             );
           }
@@ -268,6 +287,7 @@ export function App() {
                 state.customScenarios,
                 state.dailyUsage,
                 state.settings,
+                state.xpPenaltyTotal,
               ),
             );
           }
@@ -308,7 +328,15 @@ export function App() {
         window.clearTimeout(pushTimerRef.current);
       }
     };
-  }, [sessions, phrases, customScenarios, dailyUsage, settings, performPush]);
+  }, [
+    sessions,
+    phrases,
+    customScenarios,
+    dailyUsage,
+    settings,
+    xpPenaltyTotal,
+    performPush,
+  ]);
 
   const handleConnectSyncCode = useCallback(
     async (newCode: string): Promise<{ found: boolean }> => {
@@ -328,7 +356,29 @@ export function App() {
     }
   }, [pullAndMerge]);
 
-  const progress = useMemo(() => computeProgressStats(sessions), [sessions]);
+  const progress = useMemo(
+    () => computeProgressStats(sessions, xpPenaltyTotal),
+    [sessions, xpPenaltyTotal],
+  );
+
+  const handleSpendTranslationXp = useCallback((cost: number): number => {
+    const state = latestStateRef.current;
+    const currentStats = computeProgressStats(
+      state.sessions,
+      state.xpPenaltyTotal,
+    );
+    const availableInLevel = Math.max(
+      0,
+      currentStats.totalXp - currentStats.levelStartXp,
+    );
+    const actualDeducted = Math.min(Math.max(0, cost), availableInLevel);
+    if (actualDeducted <= 0) return 0;
+
+    const nextPenalty = saveXpPenalty(state.xpPenaltyTotal + actualDeducted);
+    setXpPenaltyTotal(nextPenalty);
+    latestStateRef.current.xpPenaltyTotal = nextPenalty;
+    return actualDeducted;
+  }, []);
   const usageSummary = useMemo(
     () => computeUsageSummary(dailyUsage, settings.ttsProvider),
     [dailyUsage, settings.ttsProvider],
@@ -484,6 +534,8 @@ export function App() {
         settings={settings}
         practiceMode={activeSession.practiceMode ?? practiceMode}
         usage={usageSummary}
+        progress={progress}
+        onSpendTranslationXp={handleSpendTranslationXp}
         onChangePracticeMode={handleChangeSessionMode}
         onDurationTick={handleDurationTick}
         onMessagesChange={handleMessagesChange}

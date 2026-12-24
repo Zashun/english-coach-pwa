@@ -12,6 +12,7 @@ const SETTINGS_KEY = 'english_coach_v1_settings';
 const PHRASES_KEY = 'english_coach_v1_phrases';
 const SESSIONS_KEY = 'english_coach_v1_sessions';
 const CUSTOM_SCENARIOS_KEY = 'english_coach_v1_custom_scenarios';
+const XP_PENALTY_KEY = 'english_coach_v1_xp_penalty';
 
 const VALID_TTS_PROVIDERS: TtsProvider[] = ['groq', 'gemini', 'browser'];
 const VALID_GROQ_VOICES: GroqVoiceId[] = [
@@ -225,4 +226,17 @@ export function removeCustomScenario(id: string): Scenario[] {
   const next = loadCustomScenarios().filter((s) => s.id !== id);
   persistCustomScenarios(next);
   return next;
+}
+
+export function loadXpPenalty(): number {
+  const val = readJson<number>(XP_PENALTY_KEY, 0);
+  return typeof val === 'number' && Number.isFinite(val) && val > 0
+    ? Math.round(val)
+    : 0;
+}
+
+export function saveXpPenalty(total: number): number {
+  const safe = Math.max(0, Math.round(total));
+  writeJson(XP_PENALTY_KEY, safe);
+  return safe;
 }

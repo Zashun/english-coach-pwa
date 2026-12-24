@@ -45,6 +45,7 @@ export interface CloudSyncPayload {
   phrases: SavedPhrase[];
   customScenarios: Scenario[];
   dailyUsage: DailyUsage;
+  xpPenaltyTotal?: number;
   preferences: {
     ttsProvider: AppSettings['ttsProvider'];
     groqVoice: AppSettings['groqVoice'];

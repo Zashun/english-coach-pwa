@@ -20,11 +20,13 @@ import type {
   AppSettings,
   ChatMessage,
   PracticeMode,
+  ProgressStats,
   Scenario,
   UsageSummary,
   VoiceStatus,
 } from '../types';
 import { sendConversationTurn } from '../services/gemini';
+import { getTranslationXpCost } from '../services/progress';
 import { isProxyConfigured } from '../services/proxy';
 import { SpeechRecorder } from '../services/stt';
 import { translateEnToDe } from '../services/translate';
@@ -41,6 +43,8 @@ interface ChatViewProps {
   settings: AppSettings;
   practiceMode: PracticeMode;
   usage: UsageSummary;
+  progress: ProgressStats;
+  onSpendTranslationXp: (cost: number) => number;
   onChangePracticeMode: (mode: PracticeMode) => void;
   onDurationTick: (deltaSeconds: number) => void;
   onMessagesChange: (messages: ChatMessage[]) => void;
@@ -82,6 +86,8 @@ export function ChatView({
   settings,
   practiceMode,
   usage,
+  progress,
+  onSpendTranslationXp,
   onChangePracticeMode,
   onDurationTick,
   onMessagesChange,
@@ -106,6 +112,8 @@ export function ChatView({
     Record<string, boolean>
   >({});
   const [translatingId, setTranslatingId] = useState<string | null>(null);
+  const [pendingTranslateMsg, setPendingTranslateMsg] =
+    useState<ChatMessage | null>(null);
 
   const recorderRef = useRef<SpeechRecorder | null>(null);
   const stopTtsRef = useRef<(() => void) | null>(null);
@@ -379,7 +387,7 @@ export function ChatView({
     playVoice(text);
   };
 
-  const handleToggleTranslate = async (msg: ChatMessage) => {
+  const handleToggleTranslate = (msg: ChatMessage) => {
     if (translations[msg.id]) {
       setVisibleTranslations((prev) => ({
         ...prev,
@@ -387,6 +395,16 @@ export function ChatView({
       }));
       return;
     }
+    setPendingTranslateMsg(msg);
+  };
+
+  const handleConfirmTranslate = async () => {
+    const msg = pendingTranslateMsg;
+    if (!msg) return;
+    setPendingTranslateMsg(null);
+
+    const cost = getTranslationXpCost(msg.text);
+    const deducted = onSpendTranslationXp(cost);
 
     setTranslatingId(msg.id);
     try {
@@ -397,6 +415,9 @@ export function ChatView({
       if (!mountedRef.current) return;
       setTranslations((prev) => ({ ...prev, [msg.id]: translated }));
       setVisibleTranslations((prev) => ({ ...prev, [msg.id]: true }));
+      if (deducted > 0) {
+        showNotice(`Übersetzt (−${deducted} XP). Dein Level bleibt sicher erhalten.`);
+      }
     } catch {
       if (mountedRef.current) {
         showNotice('Übersetzung konnte gerade nicht geladen werden.');
@@ -749,7 +770,7 @@ export function ChatView({
                         </button>
                         <button
                           type="button"
-                          onClick={() => void handleToggleTranslate(msg)}
+                          onClick={() => handleToggleTranslate(msg)}
                           disabled={translatingId === msg.id}
                           className="inline-flex items-center gap-1.5 rounded-full bg-subtle px-3 py-1 text-xs font-semibold text-ink transition hover:bg-line/70 active:scale-95 disabled:opacity-60"
                         >
@@ -945,6 +966,72 @@ export function ChatView({
           </>
         )}
       </footer>
+
+      {/* Translation XP confirmation modal */}
+      {pendingTranslateMsg && (() => {
+        const rawCost = getTranslationXpCost(pendingTranslateMsg.text);
+        const xpInLevel = Math.max(0, progress.totalXp - progress.levelStartXp);
+        const actualCost = Math.min(rawCost, xpInLevel);
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="translate-confirm-title"
+            className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-4 backdrop-blur-xs sm:items-center"
+          >
+            <div className="flex w-full max-w-sm flex-col gap-4 rounded-3xl border border-line bg-card p-5 shadow-xl">
+              <div className="flex items-start gap-3">
+                <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-accent-soft text-accent">
+                  <Languages className="h-5 w-5" aria-hidden="true" />
+                </span>
+                <div className="flex flex-col gap-1">
+                  <h2
+                    id="translate-confirm-title"
+                    className="text-base font-bold text-ink"
+                  >
+                    Nachricht übersetzen?
+                  </h2>
+                  <p className="text-sm leading-relaxed text-ink-muted">
+                    {actualCost > 0 ? (
+                      <>
+                        Das kostet dich{' '}
+                        <strong className="text-ink">{actualCost} XP</strong>{' '}
+                        (aktuell {xpInLevel} XP in Level {progress.level}). Dein
+                        Level kannst du dabei nicht verlieren.
+                      </>
+                    ) : (
+                      <>
+                        Normalerweise kostet das {rawCost} XP – du bist gerade
+                        bei 0 XP in Level {progress.level} und kannst nicht
+                        absteigen.
+                      </>
+                    )}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setPendingTranslateMsg(null)}
+                  className="flex h-11 flex-1 items-center justify-center rounded-xl border border-line bg-subtle text-xs font-semibold text-ink transition active:scale-95"
+                >
+                  Erst selbst versuchen
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleConfirmTranslate()}
+                  className="flex h-11 flex-1 items-center justify-center rounded-xl bg-brand text-xs font-semibold text-brand-ink transition hover:bg-brand-hover active:scale-95"
+                >
+                  {actualCost > 0
+                    ? `Übersetzen (−${actualCost} XP)`
+                    : 'Übersetzen'}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }
