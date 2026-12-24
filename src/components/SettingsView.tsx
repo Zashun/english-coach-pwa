@@ -56,6 +56,7 @@ interface SettingsViewProps {
   lastSyncedAt: number | null;
   onSyncNow: () => Promise<void>;
   onConnectSyncCode: (code: string) => Promise<{ found: boolean }>;
+  onReplayTour: () => void;
   onUpdateSettings: (partial: Partial<AppSettings>) => void;
   onChangeTheme: (pref: ThemePreference) => void;
   onClearHistory: () => void;
@@ -71,6 +72,7 @@ export function SettingsView({
   lastSyncedAt,
   onSyncNow,
   onConnectSyncCode,
+  onReplayTour,
   onUpdateSettings,
   onChangeTheme,
   onClearHistory,
@@ -847,7 +849,17 @@ export function SettingsView({
 
       {/* Local data management */}
       <section className="flex flex-col gap-3 rounded-2xl border border-line bg-card p-4 shadow-xs">
-        <h2 className="text-base font-semibold text-ink">Lokale Daten</h2>
+        <h2 className="text-base font-semibold text-ink">
+          Hilfe &amp; lokale Daten
+        </h2>
+        <button
+          type="button"
+          onClick={onReplayTour}
+          className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-line bg-brand-soft text-sm font-semibold text-brand transition hover:opacity-90 active:scale-95"
+        >
+          <Sparkles className="h-4 w-4" aria-hidden="true" />
+          <span>Kurze Einführung nochmal starten</span>
+        </button>
         <p className="text-xs leading-relaxed text-ink-muted">
           Deine Merkliste bleibt beim Leeren des Verlaufs erhalten.
         </p>

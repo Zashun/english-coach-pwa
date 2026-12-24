@@ -14,6 +14,12 @@ const SESSIONS_KEY = 'english_coach_v1_sessions';
 const CUSTOM_SCENARIOS_KEY = 'english_coach_v1_custom_scenarios';
 const XP_PENALTY_KEY = 'english_coach_v1_xp_penalty';
 const BONUS_XP_KEY = 'english_coach_v1_bonus_xp';
+const TOUR_KEY = 'english_coach_v1_tour';
+
+export interface TourState {
+  homeDone: boolean;
+  chatDone: boolean;
+}
 
 const VALID_TTS_PROVIDERS: TtsProvider[] = ['groq', 'gemini', 'browser'];
 const VALID_GROQ_VOICES: GroqVoiceId[] = [
@@ -253,4 +259,28 @@ export function saveBonusXp(total: number): number {
   const safe = Math.max(0, Math.round(total));
   writeJson(BONUS_XP_KEY, safe);
   return safe;
+}
+
+export function loadTourState(): TourState {
+  const stored = readJson<Partial<TourState>>(TOUR_KEY, {});
+  return {
+    homeDone: Boolean(stored.homeDone),
+    chatDone: Boolean(stored.chatDone),
+  };
+}
+
+export function markTourDone(part: 'home' | 'chat'): TourState {
+  const current = loadTourState();
+  const next: TourState = {
+    ...current,
+    ...(part === 'home' ? { homeDone: true } : { chatDone: true }),
+  };
+  writeJson(TOUR_KEY, next);
+  return next;
+}
+
+export function resetAllTours(): TourState {
+  const next: TourState = { homeDone: false, chatDone: false };
+  writeJson(TOUR_KEY, next);
+  return next;
 }

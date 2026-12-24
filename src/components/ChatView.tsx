@@ -45,6 +45,30 @@ import {
   speakText,
   stopSpeaking,
 } from '../services/tts';
+import { SpotlightTour, type TourStep } from './SpotlightTour';
+
+const CHAT_TOUR_STEPS: TourStep[] = [
+  {
+    target: 'chat-missions',
+    title: 'Kleine Gesprächsziele',
+    body: 'Hier kannst du 3 Ideen aufklappen, was du im Gespräch ansprechen kannst – wenn du sie einbaust, gibt es Bonus-XP!',
+  },
+  {
+    target: 'chat-help',
+    title: '„Wie sage ich…?“',
+    body: 'Fällt dir mitten im Satz ein englisches Wort nicht ein? Tippe aufs Fragezeichen und du bekommst sofort 2 natürliche Vorschläge.',
+  },
+  {
+    target: 'chat-mode',
+    title: 'Schreiben & Transkript',
+    body: 'Hier wechselst du jederzeit zwischen Sprechen und Schreiben oder blendest den Text ein – dort kannst du auch einzelne Sätze auf Deutsch übersetzen.',
+  },
+  {
+    target: 'chat-feedback',
+    title: 'Sprechen & Feedback holen',
+    body: 'Tippe unten aufs große Mikrofon zum Sprechen (und nochmal zum Stoppen). Wenn du fertig bist, tippe hier auf „Feedback“ für deine deutsche Auswertung!',
+  },
+];
 
 interface ChatViewProps {
   scenario: Scenario;
@@ -53,6 +77,8 @@ interface ChatViewProps {
   practiceMode: PracticeMode;
   usage: UsageSummary;
   progress: ProgressStats;
+  showTour?: boolean;
+  onCompleteTour?: () => void;
   onSpendTranslationXp: (cost: number) => number;
   onChangePracticeMode: (mode: PracticeMode) => void;
   onDurationTick: (deltaSeconds: number) => void;
@@ -96,6 +122,8 @@ export function ChatView({
   practiceMode,
   usage,
   progress,
+  showTour = false,
+  onCompleteTour,
   onSpendTranslationXp,
   onChangePracticeMode,
   onDurationTick,
@@ -227,6 +255,7 @@ export function ChatView({
     recorderRef.current = new SpeechRecorder();
 
     if (
+      !showTour &&
       !isTextMode &&
       !hasAutoPlayedRef.current &&
       settings.autoSpeak &&
@@ -534,6 +563,7 @@ export function ChatView({
         {/* "Wie sage ich...?" phrase helper button */}
         <button
           type="button"
+          data-tour="chat-help"
           onClick={() => {
             setHelpOpen(true);
             setHelpError(null);
@@ -548,6 +578,7 @@ export function ChatView({
         {/* Seamless Voice / Text mode switch */}
         <button
           type="button"
+          data-tour="chat-mode"
           onClick={() => onChangePracticeMode(isTextMode ? 'voice' : 'text')}
           aria-label={
             isTextMode
@@ -592,6 +623,7 @@ export function ChatView({
 
         <button
           type="button"
+          data-tour="chat-feedback"
           onClick={handleFinish}
           disabled={userMessageCount === 0 || isBusy}
           className="flex h-10 shrink-0 items-center gap-1 rounded-xl bg-brand px-3 text-xs font-semibold text-brand-ink transition hover:bg-brand-hover active:scale-95 disabled:cursor-not-allowed disabled:opacity-45 sm:text-sm"
@@ -603,7 +635,10 @@ export function ChatView({
 
       {/* Collapsible Scenario Missions Strip */}
       {scenario.missions && scenario.missions.length > 0 && (
-        <div className="border-b border-line bg-card/70 px-4 py-2">
+        <div
+          data-tour="chat-missions"
+          className="border-b border-line bg-card/70 px-4 py-2"
+        >
           <button
             type="button"
             onClick={() => setMissionsOpen((v) => !v)}
@@ -1275,6 +1310,29 @@ export function ChatView({
           </div>
         );
       })()}
+
+      {showTour && (
+        <SpotlightTour
+          steps={CHAT_TOUR_STEPS}
+          onComplete={() => {
+            onCompleteTour?.();
+            if (
+              !isTextMode &&
+              !hasAutoPlayedRef.current &&
+              settings.autoSpeak &&
+              messages.length === 1 &&
+              messages[0].role === 'assistant'
+            ) {
+              hasAutoPlayedRef.current = true;
+              primeAudioPlayback();
+              playVoice(messages[0].text);
+            }
+          }}
+          onSkip={() => {
+            onCompleteTour?.();
+          }}
+        />
+      )}
     </div>
   );
 }

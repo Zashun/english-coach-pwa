@@ -219,6 +219,7 @@ export function HomeView({
 
       {/* Progress / Level / Combined Grade Card */}
       <section
+        data-tour="progress-card"
         aria-label="Dein Lernstand"
         className="flex flex-col gap-3 rounded-2xl border border-line bg-card p-4 shadow-xs"
       >
@@ -382,6 +383,7 @@ export function HomeView({
 
       {/* Daily Usage Limit & Remaining Time Card */}
       <section
+        data-tour="usage-card"
         aria-label="Heutige Nutzung und Restdauer"
         className="flex flex-col gap-2.5 rounded-2xl border border-line bg-card px-4 py-3.5 shadow-xs"
       >
@@ -438,6 +440,7 @@ export function HomeView({
 
       {/* Phrase of the Day Card (0 API calls!) */}
       <section
+        data-tour="daily-phrase"
         aria-label="Alltags-Phrase des Tages"
         className="flex flex-col gap-2.5 rounded-2xl border border-brand/25 bg-brand-soft/50 p-4"
       >
@@ -495,6 +498,7 @@ export function HomeView({
 
       {/* Start Mode Toggle: Voice vs Text */}
       <div
+        data-tour="mode-toggle"
         role="tablist"
         aria-label="Übungsmodus wählen"
         className="grid grid-cols-2 gap-1.5 rounded-2xl border border-line bg-subtle p-1"
@@ -531,7 +535,10 @@ export function HomeView({
 
       {/* Scenarios Header + Create Custom Button */}
       <section className="flex flex-col gap-3" aria-labelledby="scenarios-heading">
-        <div className="flex items-center justify-between gap-2 px-0.5">
+        <div
+          data-tour="scenarios-header"
+          className="flex items-center justify-between gap-2 px-0.5"
+        >
           <h2 id="scenarios-heading" className="text-lg font-semibold text-ink">
             Szenario wählen
           </h2>

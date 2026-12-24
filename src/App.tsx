@@ -13,19 +13,23 @@ import {
   loadPhrases,
   loadSessions,
   loadSettings,
+  loadTourState,
   loadXpPenalty,
+  markTourDone,
   removeCustomScenario,
   removePhrase,
   removeSession,
   replaceCustomScenarios,
   replacePhrases,
   replaceSessions,
+  resetAllTours,
   saveBonusXp,
   saveSettings,
   saveXpPenalty,
   togglePhraseMastered,
   upsertCustomScenario,
   upsertSession,
+  type TourState,
 } from './services/storage';
 import {
   initOrLoadSyncCode,
@@ -63,6 +67,39 @@ import { FeedbackView } from './components/FeedbackView';
 import { HomeView } from './components/HomeView';
 import { PhrasebookView } from './components/PhrasebookView';
 import { SettingsView } from './components/SettingsView';
+import { SpotlightTour, type TourStep } from './components/SpotlightTour';
+
+const HOME_TOUR_STEPS: TourStep[] = [
+  {
+    title: 'Willkommen beim English Coach!',
+    body: 'In 6 ganz kurzen Schritten zeige ich dir, wo du alles findest – komplett ohne Fachchinesisch. Du kannst jederzeit überspringen.',
+  },
+  {
+    target: 'progress-card',
+    title: 'Dein Level, Note & Sync-Code',
+    body: 'Hier siehst du dein Level, deine Gesamtnote, dein Wochenziel und deinen Sync-Code – damit bleibt dein Fortschritt sicher in der Cloud.',
+  },
+  {
+    target: 'usage-card',
+    title: 'Heutige Übungszeit & Stimmen',
+    body: 'Hier siehst du, wie lange du heute schon geübt hast und wie viel Zeit die natürlichen KI-Stimmen heute noch haben. Schreiben geht immer unbegrenzt.',
+  },
+  {
+    target: 'daily-phrase',
+    title: 'Alltags-Phrase des Tages',
+    body: 'Jeden Tag wartet hier eine echte englische Alltags-Redewendung – direkt zum Anhören und mit einem Tipp in deiner Merkliste.',
+  },
+  {
+    target: 'mode-toggle',
+    title: 'Sprechen oder Schreiben',
+    body: 'Wähle hier, ob du laut sprechen oder lieber in Ruhe schreiben möchtest – du kannst auch mitten im Gespräch wechseln.',
+  },
+  {
+    target: 'scenarios-header',
+    title: 'Szenarien, „+ Eigenes“ & Merkliste',
+    body: 'Wähle eine Alltagssituation oder erstelle über „+ Eigenes“ dein eigenes Thema. Mit höheren Leveln schaltest du unten Profi-Szenarien frei – und in der Merkliste wartet das Nachsprech-Training!',
+  },
+];
 
 type Mode = 'tabs' | 'chat' | 'feedback';
 
@@ -132,6 +169,7 @@ export function App() {
   const [dailyUsage, setDailyUsage] = useState<DailyUsage>(loadDailyUsage);
   const [xpPenaltyTotal, setXpPenaltyTotal] = useState<number>(loadXpPenalty);
   const [bonusXpTotal, setBonusXpTotal] = useState<number>(loadBonusXp);
+  const [tourState, setTourState] = useState<TourState>(loadTourState);
 
   const [syncCode, setSyncCode] = useState<string>(
     () => initOrLoadSyncCode().code,
@@ -565,6 +603,8 @@ export function App() {
         practiceMode={activeSession.practiceMode ?? practiceMode}
         usage={usageSummary}
         progress={progress}
+        showTour={!tourState.chatDone}
+        onCompleteTour={() => setTourState(markTourDone('chat'))}
         onSpendTranslationXp={handleSpendTranslationXp}
         onChangePracticeMode={handleChangeSessionMode}
         onDurationTick={handleDurationTick}
@@ -662,6 +702,10 @@ export function App() {
             lastSyncedAt={lastSyncedAt}
             onSyncNow={handleSyncNow}
             onConnectSyncCode={handleConnectSyncCode}
+            onReplayTour={() => {
+              setTourState(resetAllTours());
+              setTab('home');
+            }}
             onUpdateSettings={handleUpdateSettings}
             onChangeTheme={setPreference}
             onClearHistory={() => setSessions(clearAllSessions())}
@@ -678,6 +722,14 @@ export function App() {
             setScenarioModalOpen(false);
             setEditingScenario(null);
           }}
+        />
+      )}
+
+      {tab === 'home' && !tourState.homeDone && !scenarioModalOpen && (
+        <SpotlightTour
+          steps={HOME_TOUR_STEPS}
+          onComplete={() => setTourState(markTourDone('home'))}
+          onSkip={() => setTourState(markTourDone('home'))}
         />
       )}
 
